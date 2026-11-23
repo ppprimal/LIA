@@ -1,0 +1,23 @@
+{
+  "modalita": "apply",
+  "timestamp": "2026-11-21T21:48:04.559785+00:00",
+  "collezione": "vault_eventi",
+  "prima": {
+    "totali": 14349,
+    "unici": 12057,
+    "duplicati_extra": 2292,
+    "gruppi_duplicati": 541,
+    "gruppi_con_metadati_diversi": 455
+  },
+  "dopo": {
+    "totali": 12057,
+    "unici": 12057,
+    "duplicati_extra": 0,
+    "gruppi_duplicati": 0,
+    "gruppi_con_metadati_diversi": 0
+  },
+  "cancellati": 2292,
+  "count_chroma_finale": 12057,
+  "verifica_attesa": 12057,
+  "verifica_ok": true
+}

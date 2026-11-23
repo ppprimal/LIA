@@ -1,0 +1,170 @@
+{
+  "timestamp": "2026-11-22T04:24:53.337294+00:00",
+  "modello": "embeddinggemma-2:740m",
+  "top": 3,
+  "query": [
+    "handoff sessione",
+    "skill note",
+    "database sqlite"
+  ],
+  "attesi_top1": {
+    "handoff sessione": "GRP-02",
+    "skill note": null,
+    "database sqlite": "DB-CATALOGO"
+  },
+  "risultati": {
+    "handoff sessione": {
+      "vault_obsidian_canonico": {
+        "top": [
+          {
+            "canonical_id": "GRP-02",
+            "tipo": "gruppo",
+            "distanza": 0.5233,
+            "anteprima": "--- tipo: voce_canonica_gruppo gruppo: GRP-02 titolo_gruppo: \"handoff sessione lia\" decisi"
+          },
+          {
+            "canonical_id": "GRP-18",
+            "tipo": "gruppo",
+            "distanza": 0.6309,
+            "anteprima": "--- tipo: voce_canonica_gruppo gruppo: GRP-18 titolo_gruppo: \"💬 rispondi solo ok\" decision"
+          },
+          {
+            "canonical_id": "SKILL-32",
+            "tipo": "skill",
+            "distanza": 0.635,
+            "anteprima": "--- tipo: voce_canonica_skill skill: SKILL-32 sorgente: \"/skills/2026-07-06-agent-7-ogp-br"
+          }
+        ],
+        "distanza_media_top3": 0.5964,
+        "top1_pertinente": true
+      },
+      "vault_obsidian_v2": {
+        "top": [
+          {
+            "canonical_id": "GRP-02",
+            "tipo": "gruppo",
+            "distanza": 0.5421,
+            "anteprima": "voce_canonica_gruppo gruppo:GRP-02: handoff sessione lia. Argomento: Sessioni_Storico. Dec"
+          },
+          {
+            "canonical_id": "GRP-18",
+            "tipo": "gruppo",
+            "distanza": 0.5899,
+            "anteprima": "voce_canonica_gruppo gruppo:GRP-18: 💬 rispondi solo ok. Argomento: Sessioni_Storico. Decis"
+          },
+          {
+            "canonical_id": "GRP-09",
+            "tipo": "gruppo",
+            "distanza": 0.6392,
+            "anteprima": "voce_canonica_gruppo gruppo:GRP-09: task: scrivi hello world in un file /tmp/test_lia.txt."
+          }
+        ],
+        "distanza_media_top3": 0.5904,
+        "top1_pertinente": true
+      }
+    },
+    "skill note": {
+      "vault_obsidian_canonico": {
+        "top": [
+          {
+            "canonical_id": "SKILL-05",
+            "tipo": "skill",
+            "distanza": 0.5462,
+            "anteprima": "--- tipo: voce_canonica_skill skill: SKILL-05 sorgente: \"/skills/Graph_Map.md\" argomento: "
+          },
+          {
+            "canonical_id": "SKILL-16",
+            "tipo": "skill",
+            "distanza": 0.6056,
+            "anteprima": "--- tipo: voce_canonica_skill skill: SKILL-16 sorgente: \"/skills/2026-05-13-notion-api-set"
+          },
+          {
+            "canonical_id": "GRP-15",
+            "tipo": "gruppo",
+            "distanza": 0.6094,
+            "anteprima": "--- tipo: voce_canonica_gruppo gruppo: GRP-15 titolo_gruppo: \"redirect → [[ai-illustrator-"
+          }
+        ],
+        "distanza_media_top3": 0.5871,
+        "top1_pertinente": null
+      },
+      "vault_obsidian_v2": {
+        "top": [
+          {
+            "canonical_id": "SKILL-05",
+            "tipo": "skill",
+            "distanza": 0.5712,
+            "anteprima": "voce_canonica_skill skill:SKILL-05: Graph_Map.md - voce canonica SKILL-05. Argomento: Orch"
+          },
+          {
+            "canonical_id": "SKILL-04",
+            "tipo": "skill",
+            "distanza": 0.5884,
+            "anteprima": "voce_canonica_skill skill:SKILL-04: 2026-06-27-best-performance-fan-90-300-general-subagen"
+          },
+          {
+            "canonical_id": "SKILL-16",
+            "tipo": "skill",
+            "distanza": 0.6134,
+            "anteprima": "voce_canonica_skill skill:SKILL-16: 2026-05-13-notion-api-setup-e-contenuti-salvati-genera"
+          }
+        ],
+        "distanza_media_top3": 0.591,
+        "top1_pertinente": null
+      }
+    },
+    "database sqlite": {
+      "vault_obsidian_canonico": {
+        "top": [
+          {
+            "canonical_id": "DB-CATALOGO",
+            "tipo": "database",
+            "distanza": 0.4314,
+            "anteprima": "--- tipo: catalogo_canonico_database decisione: inventario_metadati_sqlite ---  # Catalogo"
+          },
+          {
+            "canonical_id": "DB-08",
+            "tipo": "database",
+            "distanza": 0.4577,
+            "anteprima": "--- tipo: voce_canonica_database database: DB-08 percorso: \"/Users/apple/Desktop/LIA/datab"
+          },
+          {
+            "canonical_id": "DB-06",
+            "tipo": "database",
+            "distanza": 0.4586,
+            "anteprima": "--- tipo: voce_canonica_database database: DB-06 percorso: \"/Users/apple/Desktop/LIA/datab"
+          }
+        ],
+        "distanza_media_top3": 0.4492,
+        "top1_pertinente": true
+      },
+      "vault_obsidian_v2": {
+        "top": [
+          {
+            "canonical_id": "DB-CATALOGO",
+            "tipo": "database",
+            "distanza": 0.4446,
+            "anteprima": "catalogo_canonico_database database:DB-CATALOGO: Catalogo canonico dei database SQLite. Ar"
+          },
+          {
+            "canonical_id": "DB-08",
+            "tipo": "database",
+            "distanza": 0.4636,
+            "anteprima": "voce_canonica_database database:DB-08: Database chroma.sqlite3 - voce canonica DB-08. Argo"
+          },
+          {
+            "canonical_id": "DB-06",
+            "tipo": "database",
+            "distanza": 0.4705,
+            "anteprima": "voce_canonica_database database:DB-06: Database chroma.sqlite3 - voce canonica DB-06. Argo"
+          }
+        ],
+        "distanza_media_top3": 0.4596,
+        "top1_pertinente": true
+      }
+    }
+  },
+  "v2_media_piu_bassa": "1/3",
+  "top1_pertinente": true,
+  "decisione_adotta_v2": false
+}

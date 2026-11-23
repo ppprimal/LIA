@@ -1,0 +1,115 @@
+{
+  "ok": true,
+  "checks": [
+    {
+      "check": "vault_eventi == 12057",
+      "ok": true,
+      "detail": "12057"
+    },
+    {
+      "check": "vault_grafo invariata (8162)",
+      "ok": true,
+      "detail": "8162"
+    },
+    {
+      "check": "vault_instagram invariata (12)",
+      "ok": true,
+      "detail": "12"
+    },
+    {
+      "check": "vault_instagram_test invariata (2)",
+      "ok": true,
+      "detail": "2"
+    },
+    {
+      "check": "vault_lessico invariata (0)",
+      "ok": true,
+      "detail": "0"
+    },
+    {
+      "check": "vault_obsidian_canonico invariata (65)",
+      "ok": true,
+      "detail": "65"
+    },
+    {
+      "check": "vault_skill_repo >= 452 (loop puo' aggiungere)",
+      "ok": true,
+      "detail": "455"
+    },
+    {
+      "check": "vault_youtube_test invariata (2)",
+      "ok": true,
+      "detail": "2"
+    },
+    {
+      "check": "duplicati residui == 0",
+      "ok": true,
+      "detail": "0 duplicati, 12057 testi unici"
+    },
+    {
+      "check": "letti tutti i documenti",
+      "ok": true,
+      "detail": "12057"
+    },
+    {
+      "check": "dedup_eventi.py esiste",
+      "ok": true,
+      "detail": "/Users/apple/Desktop/LIA/database_vault/dedup_eventi.py"
+    },
+    {
+      "check": "dedup_eventi.py ha --dry-run",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "dedup_eventi.py ha --apply",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "dedup_eventi.py usa NFKC",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "dedup_eventi.py compila",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "report Tranche 1 esiste",
+      "ok": true,
+      "detail": "/Users/apple/Desktop/LIA/.handoffs/structural-fix-01-dedup.md"
+    },
+    {
+      "check": "report non vuoto",
+      "ok": true,
+      "detail": "3511"
+    },
+    {
+      "check": "build_vault.py normalizza i testi",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "build_vault.py filtra i duplicati",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "query_vault.py invariato (sha v2)",
+      "ok": true,
+      "detail": "b74bf14230b63159154405f2d0a5e20690a5cc1075655c86b6efd723d46a8621"
+    },
+    {
+      "check": "backup presente: LIA_BACKUP_2026-11-21.tar.gz",
+      "ok": true,
+      "detail": "/Volumes/OMEGA_rw/LIA_BACKUP_2026-11-21.tar.gz"
+    },
+    {
+      "check": "backup presente: LIA_VAULT_CHROMA_BACKUP_2026-11-21.tar.gz",
+      "ok": true,
+      "detail": "/Volumes/OMEGA_rw/LIA_VAULT_CHROMA_BACKUP_2026-11-21.tar.gz"
+    }
+  ]
+}

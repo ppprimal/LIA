@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="320" height="260" viewBox="0 0 320 260" 
+     xmlns="http://www.w3.org/2000/svg">
+  <rect width="320" height="260" fill="#0a0a0f" />
+<line x1="50" y1="100" x2="250" y2="100" stroke="#2a2a3a" stroke-width="4" />
+<line x1="60" y1="90" x2="60" y2="222" stroke="#2a2a3a" stroke-width="3" stroke-linecap="round" />
+<rect x="48" y="78" width="24" height="24" rx="12" fill="#0a0a0f" />
+<circle cx="60" cy="90" r="6.5" fill="#3a3a3a" stroke="#4a4a4a" stroke-width="2" />
+<text x="84" y="94" fill="#8a8a8a" font-size="12" font-weight="500" font-family="sans-serif">Aider</text>
+<text x="174" y="94" fill="#4a4a4a" font-size="9" font-family="sans-serif">Aider pair programming h</text>
+<rect x="48" y="122" width="24" height="24" rx="12" fill="#0a0a0f" />
+<circle cx="60" cy="134" r="6.5" fill="#3a3a3a" stroke="#4a4a4a" stroke-width="2" />
+<text x="84" y="138" fill="#8a8a8a" font-size="12" font-weight="500" font-family="sans-serif">OpenCode</text>
+<text x="174" y="138" fill="#4a4a4a" font-size="9" font-family="sans-serif">OpenCode agent harness</text>
+<rect x="48" y="166" width="24" height="24" rx="12" fill="#0a0a0f" />
+<circle cx="60" cy="178" r="9" fill="#0066ff" />
+<circle cx="60" cy="178" r="14" fill="none" stroke="#0066ff" stroke-opacity="0.35" stroke-width="3" />
+<text x="84" y="177" fill="#ececec" font-size="13" font-weight="600" font-family="sans-serif">Hermes Agent</text>
+<text x="84" y="191" fill="#8a8a8a" font-size="10" font-family="sans-serif">Hermes agent harness</text>
+<text x="174" y="177" fill="#0066ff" font-size="9" font-weight="700" font-family="sans-serif">ATTIVO</text>
+<rect x="48" y="210" width="24" height="24" rx="12" fill="#0a0a0f" />
+<circle cx="60" cy="222" r="6.5" fill="#3a3a3a" stroke="#4a4a4a" stroke-width="2" />
+<text x="84" y="226" fill="#8a8a8a" font-size="12" font-weight="500" font-family="sans-serif">Deepseek</text>
+<text x="174" y="226" fill="#4a4a4a" font-size="9" font-family="sans-serif">Deepseek harness</text>
+<text x="16" y="32" fill="#ececec" font-size="14" font-weight="700" font-family="sans-serif">Pipeline Ambienti</text>
+<text x="16" y="50" fill="#6b6b80" font-size="10" font-family="sans-serif">LIA · selezione automatica Nemotron</text>
+</svg>

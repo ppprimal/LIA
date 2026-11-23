@@ -1,0 +1,12 @@
+node_modules/
+__pycache__/
+.venv/
+*.bak
+*.bak_*
+*.pre-*
+.env
+.env.*
+*.log
+.DS_Store
+database_sessions/
+graphify-out/

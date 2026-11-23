@@ -1,0 +1,35 @@
+{
+  "modalita": "apply",
+  "timestamp": "2026-11-22T04:24:27.752608+00:00",
+  "file_trovati": 65,
+  "attesi_workorder": 65,
+  "scritti": 65,
+  "modello": "embeddinggemma-2:740m",
+  "batch": 32,
+  "prima": {
+    "vault_obsidian_canonico": 65,
+    "vault_obsidian_v2": "assente"
+  },
+  "dopo": {
+    "vault_obsidian_canonico": 65,
+    "vault_obsidian_v2": 65
+  },
+  "verifica_ok": true,
+  "configuration_json": {
+    "hnsw": {
+      "space": "l2",
+      "ef_construction": 100,
+      "ef_search": 100,
+      "max_neighbors": 16,
+      "resize_factor": 1.2,
+      "sync_threshold": 1000
+    },
+    "spann": null,
+    "embedding_function": {
+      "type": "known",
+      "name": "default",
+      "config": {}
+    }
+  },
+  "nota": "Nessuna cancellazione: vault_obsidian_canonico resta intatto come fallback."
+}

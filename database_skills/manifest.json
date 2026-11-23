@@ -1,0 +1,23 @@
+{
+  "collection": "skills",
+  "model": "embeddinggemma-2:740m",
+  "total": 1737,
+  "per_harness": {
+    "claude": 3,
+    "agents": 55,
+    "muse": 104,
+    "opencode": 108,
+    "hermes": 72,
+    "antigravity": 1460,
+    "cursor": 1,
+    "cursor-builtin": 28,
+    "helicon": 104
+  },
+  "errors": 0,
+  "dims": 768,
+  "built_at": "2026-11-17T08:11:33.303752+00:00",
+  "raw_total": 1935,
+  "collection_total": 1737,
+  "merged_groups": 41,
+  "merged_away": 198
+}

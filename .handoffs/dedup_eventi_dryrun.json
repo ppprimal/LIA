@@ -1,0 +1,13 @@
+{
+  "modalita": "dry-run",
+  "timestamp": "2026-11-21T21:48:38.682142+00:00",
+  "collezione": "vault_eventi",
+  "count_chroma": 12057,
+  "totali": 12057,
+  "unici": 12057,
+  "duplicati_extra": 0,
+  "gruppi_duplicati": 0,
+  "gruppi_con_metadati_diversi": 0,
+  "id_da_cancellare": 0,
+  "top_gruppi": []
+}

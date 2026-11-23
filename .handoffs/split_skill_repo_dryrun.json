@@ -1,0 +1,47 @@
+{
+  "modalita": "dry-run",
+  "timestamp": "2026-11-22T04:05:46.387914+00:00",
+  "sorgente": "vault_skill_repo",
+  "totale": 455,
+  "repo": 300,
+  "skill": 155,
+  "attesi_workorder": {
+    "repo": 297,
+    "skill": 155
+  },
+  "sorgente_invariata": 455,
+  "esempi": {
+    "vault_repo": [
+      {
+        "id": "repo:9a6f144a2b87fc0c",
+        "nome": "SinisaVukmirovic/Dark-Light-Mode-Toggle",
+        "documento": "REPO GitHub usato da LIA: SinisaVukmirovic/Dark-Light-Mode-Toggle (fonte: /Volumes/OMEGA_rw/LIA_NOTTE_2026-11-18/LOG/repos_used.txt)",
+        "embedding_dim": 768
+      },
+      {
+        "id": "repo:2648dea01a2786ca",
+        "nome": "angela387/Modular-Chart-Data-Visualization",
+        "documento": "REPO GitHub usato da LIA: angela387/Modular-Chart-Data-Visualization (fonte: /Volumes/OMEGA_rw/LIA_NOTTE_2026-11-18/LOG/repos_used.txt)",
+        "embedding_dim": 768
+      }
+    ],
+    "vault_skill": [
+      {
+        "id": "skill:3b4d32317cb90690",
+        "nome": "benchmark",
+        "documento": "SKILL benchmark (/Users/apple/.config/opencode/skills/benchmark/SKILL.md):\n---\nname: benchmark\ndescription: Use this skill to measure performance baselines, detect regressions before/after PRs, and co",
+        "embedding_dim": 768
+      },
+      {
+        "id": "skill:b3d6dd6638f064bd",
+        "nome": "research",
+        "documento": "SKILL research (/Users/apple/.config/opencode/skills/research/SKILL.md):\n---\nname: research\ndescription: |\n  The ONLY skill for web research, scraping and deep research. Use whenever the user wants to",
+        "embedding_dim": 768
+      }
+    ]
+  },
+  "destinazioni_gia_presenti": {
+    "vault_repo": "assente",
+    "vault_skill": "assente"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "github": {
+      "type": "local",
+      "enabled": true,
+      "command": [
+        "echo",
+        "mock"
+      ],
+      "env": {}
+    },
+    "filesystem": {
+      "type": "local",
+      "enabled": true,
+      "command": [
+        "echo",
+        "mock"
+      ],
+      "env": {}
+    }
+  }
+}

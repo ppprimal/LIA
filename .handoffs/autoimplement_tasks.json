@@ -1,0 +1,12 @@
+[
+  "Leggi /Users/apple/Desktop/LIA/.handoffs/structural-fix-workorder.md e implementa il consolidamento del registry: un'unica fonte di verità tra RUNNERS e backend/harness/registry.json. Rimuovi dead code (evolution/proposals.js, bug stderrBuf duplicato). Testa con node --check.",
+  "Implementa auto-update hook: dopo ogni task completato, schedula ingest debounced (5min) per store_sessions, ingest_grafo, ingest_skill_repo. Verifica che il timer funzioni.",
+  "Crea un wrapper Code Mode per MCP: un modulo backend/mcp_code_mode.js che permette di comporre chiamate MCP in JS sandbox. Integra nel server come endpoint /api/mcp/code-mode.",
+  "Aggiungi test di integrazione per /api/task con Stage 0: verifica che il contesto Stage 0 venga iniettato nel prompt. Usa node:test.",
+  "Migliora il frontend: aggiungi animazioni di transizione tra messaggi, empty state con illustrazione SVG, sidebar collassabile. Modifica solo CSS/JS.",
+  "Implementa Graphify Chroma collection: esegui graphify su /Users/apple/Desktop/LIA, crea ingest_graphify.py, indicizza in vault_graphify. Verifica conteggio.",
+  "Ottimizza query_vault.py: aggiungi cache LRU per embedding (evita re-embedding dello stesso testo), aggiungi timeout per collezioni lente.",
+  "Aggiungi endpoint /api/db/status che restituisce conteggi di tutte le collezioni Chroma e stato degli ingest.",
+  "Implementa retry con backoff per il bridge Python in router.js (attualmente 90s timeout fisso).",
+  "Aggiungi logging strutturato: ogni task produce un JSON log con taskId, harness, durata, esito. Salva in /Volumes/OMEGA_rw/LIA_LOGS/tasks.jsonl."
+]

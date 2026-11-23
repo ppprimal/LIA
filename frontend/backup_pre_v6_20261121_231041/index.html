@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="color-scheme" content="dark light" id="colorSchemeMeta" />
+<title>LIA — Agent Orchestrator</title>
+<!-- Open Graph / Twitter brand identity (inspired by DesignHub Social Media studio) -->
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="LIA" />
+<meta property="og:title" content="LIA — Agent Orchestrator" />
+<meta property="og:description" content="Autonomous agent orchestration with persistent memory, scheduled operations, and computer use." />
+<meta property="og:image" content="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 630' fill='none'%3E%3Crect width='1200' height='630' fill='%230d0d0d'/%3E%3Cpath d='M100 100 L400 100 M440 100 L440 440 M440 530 L100 530 L100 200' stroke='%2310b981' stroke-width='12' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='400' cy='200' r='80' fill='%2310b981'/%3E%3Ctext x='600' y='340' font-family='system-ui, sans-serif' font-size='64' font-weight='700' fill='%23ececec'%3ELIA%3C/text%3E%3Ctext x='600' y='420' font-family='system-ui, sans-serif' font-size='28' fill='%23a3a3a3'%3EAgent Orchestrator%3C/text%3E%3C/svg%3E" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta property="og:image:alt" content="LIA brand mark with wordmark and tagline" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:title" content="LIA — Agent Orchestrator" />
+<meta name="twitter:description" content="Autonomous agent orchestration with persistent memory, scheduled operations, and computer use." />
+<meta name="twitter:image" content="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 630' fill='none'%3E%3Crect width='1200' height='630' fill='%230d0d0d'/%3E%3Cpath d='M100 100 L400 100 M440 100 L440 440 M440 530 L100 530 L100 200' stroke='%2310b981' stroke-width='12' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='400' cy='200' r='80' fill='%2310b981'/%3E%3Ctext x='600' y='340' font-family='system-ui, sans-serif' font-size='64' font-weight='700' fill='%23ececec'%3ELIA%3C/text%3E%3Ctext x='600' y='420' font-family='system-ui, sans-serif' font-size='28' fill='%23a3a3a3'%3EAgent Orchestrator%3C/text%3E%3C/svg%3E" />
+<meta name="twitter:image:alt" content="LIA brand mark with wordmark and tagline" />
+<!-- Favicon & App Icons (inspired by TruePoint brand kit) — light/dark variants, no external files -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28' fill='none'%3E%3Cpath d='M4 4 L20 4 M24 4 L24 20 M24 24 L4 24 L4 8' stroke='%23059669' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='20' cy='8' r='3' fill='%23059669'/%3E%3C/svg%3E" type="image/svg+xml" media="(prefers-color-scheme: light)" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28' fill='none'%3E%3Cpath d='M4 4 L20 4 M24 4 L24 20 M24 24 L4 24 L4 8' stroke='%2310b981' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='20' cy='8' r='3' fill='%2310b981'/%3E%3C/svg%3E" type="image/svg+xml" media="(prefers-color-scheme: dark)" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Cpath d='M4 4 L24 4 M28 4 L28 24 M28 28 L4 28 L4 8' stroke='%23059669' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='8' r='4' fill='%23059669'/%3E%3C/svg%3E" sizes="32x32" media="(prefers-color-scheme: light)" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none'%3E%3Cpath d='M4 4 L24 4 M28 4 L28 24 M28 28 L4 28 L4 8' stroke='%2310b981' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='8' r='4' fill='%2310b981'/%3E%3C/svg%3E" sizes="32x32" media="(prefers-color-scheme: dark)" />
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180' fill='none'%3E%3Crect width='180' height='180' rx='36' fill='%230d0d0d'/%3E%3Cpath d='M25 25 L105 25 M155 25 L155 105 M155 155 L25 155 L25 55' stroke='%2310b981' stroke-width='12' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='105' cy='55' r='22' fill='%2310b981'/%3E%3C/svg%3E" />
+<link rel="manifest" href="data:application/manifest+json,%7B%22name%22%3A%22LIA%22%2C%22short_name%22%3A%22LIA%22%2C%22start_url%22%3A%22%2F%22%2C%22display%22%3A%22standalone%22%2C%22background_color%22%3A%22%230d0d0d%22%2C%22theme_color%22%3A%22%2310b981%22%2C%22icons%22%3A%5B%7B%22src%22%3A%22data:image/svg%2Bxml%2C%253Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2028%2028%27%20fill%3D%27none%27%253E%253Cpath%20d%3D%27M4%204%20L20%204%20M24%204%20L24%2020%20M24%2024%20L4%2024%20M4%2024%20L4%208%27%20stroke%3D%27%252310b981%27%20stroke-width%3D%272%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%2F%253E%253Ccircle%20cx%3D%2720%27%20cy%3D%278%27%20r%3D%273%27%20fill%3D%27%252310b981%27%2F%253E%253C%2Fsvg%253E%22%2C%22sizes%22%3A%22any%22%2C%22type%22%3A%22image%2Fsvg%2Bxml%22%2C%22purpose%22%3A%22any%20maskable%22%7D%5D%7D" />
+<!-- No external webfonts: system font stack avoids render-blocking request and FOUT -->
+<!-- Prevent FOUC: apply theme immediately before CSS paints (inspired by gfscott.com dark-mode-for-real) -->
+<script src="src/head.js"></script>
+<link rel="stylesheet" href="src/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Vai al contenuto principale</a>
+  <script src="src/app.js"></script>
+
+<div class="app">
+
+  <aside class="sidebar-left" role="navigation" aria-label="Navigazione principale">
+    <div class="sb-section">
+<div class="logo has-tagline">
+        <div class="logo-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <!-- Boundary (room) with door gap at top-right -->
+            <path class="logo-boundary" d="M4 4 L24 4 M28 4 L28 24 M28 28 L4 28 L4 8" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <!-- Agent dot inside, near the door -->
+            <circle cx="24" cy="8" r="4" fill="currentColor"/>
+            <!-- Clear space indicator (unboundx-logo inspired): shows minimum safe area around mark -->
+            <rect class="logo-clear-space" x="0" y="0" width="32" height="32" fill="none" stroke="currentColor" stroke-width="0.5" stroke-dasharray="2 2" opacity="0" pointer-events="none"/>
+          </svg>
+        </div>
+        <div class="logo-name">LIA</div>
+        <div class="logo-tagline">Agent Orchestrator</div>
+      </div>
+    </div>
+
+    <div class="sb-section">
+      <button class="new-task-btn press-squish" id="newTaskBtn" aria-label="Nuova conversazione (⌘K o F1 per palette comandi)">
+        <span class="plus" aria-hidden="true">+</span> Nuova conversazione
+      </button>
+      <button class="cmd-shortcut-btn press-squish" id="cmdShortcutBtn" aria-label="Apri palette comandi" title="Apri palette comandi (⌘K / Ctrl+K)" type="button">
+        <kbd aria-hidden="true"><span id="cmdShortcutKey"></span></kbd>
+      </button>
+    </div>
+
+    <div class="sb-label">Conversazioni</div>
+    <div class="history-list" id="historyList" role="list" aria-label="Elenco conversazioni"></div>
+
+<div class="sb-footer">
+        <div class="avatar">PP</div>
+        <div class="name">Pietro</div>
+        <div id="themeAnnounce" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+        <div class="theme-toggle-wrapper" style="display:flex; align-items:center; gap:8px;">
+<button class="theme-toggle press-squish" id="themeToggle" role="switch" aria-label="Attiva tema chiaro" title="Cambia tema" aria-checked="false">
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="var(--theme-toggle-icon)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="var(--theme-toggle-icon)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
+          <svg class="icon-auto" viewBox="0 0 24 24" fill="none" stroke="var(--theme-toggle-icon)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+        </button>
+          <span class="theme-toggle-label" id="themeToggleLabel" aria-hidden="true" style="font-size:12px; color:var(--fg-dim); white-space:nowrap; min-width:48px; text-align:right;"></span>
+        </div>
+        <button class="logo-variant-toggle press-squish" id="logoVariantToggle" aria-label="Cicla variante logo" title="Variante logo: Predefinito" aria-pressed="false">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect></svg>
+        </button>
+      </div>
+  </aside>
+
+  <main class="main" id="main-content" tabindex="-1" style="scroll-margin-top: 60px;">
+    <div class="main-topbar">
+      LIA — risposta in streaming dall ambiente scelto · contesto ereditato tra i messaggi
+      <kbd class="topbar-hint" style="margin-left:auto; font-size:10px; padding:2px 6px; border-radius:4px; background:var(--bg); border:1px solid var(--border); color:var(--fg-mute); font-family: var(--font-family-mono);">
+        <span id="paletteHint"></span>
+      </kbd>
+    </div>
+
+    <div class="messages" id="messages">
+      <div class="empty-state" id="emptyState" role="status" aria-live="polite">
+        <div class="empty-state-icon" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+        </div>
+        <div class="big">Ciao Pietro</div>
+        <div class="sub" id="emptyStateDesc">Premi <kbd>⌘K</kbd> o <kbd>F1</kbd> per la palette comandi,<br>poi descrivi il task: LIA sceglie l'ambiente e streamma la risposta.<br>I follow-up ereditano il contesto.</div>
+        <button class="cta-btn anim-shine press-squish" id="emptyCtaBtn" type="button" aria-label="Inizia un nuovo task" aria-describedby="emptyStateDesc">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 5 5 12"></polyline></svg>
+          Inizia un task
+        </button>
+        <button class="cta-secondary" id="emptyClearFiltersBtn" type="button" hidden aria-label="Rimuovi filtri">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 14 7 14 7 21"></polyline><line x1="12" y1="17" x2="12" y2="17"></line></svg>
+          Rimuovi filtri
+        </button>
+      </div>
+      <div class="error-state" id="errorState" hidden role="alert" aria-live="assertive">
+        <div class="error-state-icon" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="15" y1="9" x2="9" y2="15"></line><line x1="9" y1="9" x2="15" y2="15"></line></svg>
+        </div>
+        <div class="big">Errore di connessione</div>
+        <div class="sub" id="errorStateMsg">Impossibile raggiungere l'ambiente. Verifica la connessione e riprova.</div>
+        <div class="error-id" id="errorStateId" hidden aria-live="polite">
+          <span class="error-id-label">Error ID:</span>
+          <code class="error-id-value" id="errorIdValue"></code>
+          <button class="error-id-copy" type="button" aria-label="Copia Error ID" title="Copia ID errore">copia</button>
+        </div>
+        <button class="cta-btn press-squish" id="errorRetryBtn" type="button" aria-label="Riprova il task" aria-describedby="errorStateMsg">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M23 4v6h-6"></path><path d="M1 20v-6h6"></path><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+          Riprova
+        </button>
+      </div>
+      <div class="messages-inner" id="messagesInner"></div>
+    </div>
+
+    <div class="input-zone">
+      <div class="input-box">
+        <textarea id="taskInput" rows="1" placeholder="Descrivi il task… LIA assegna l'ambiente e lo esegue in streaming" autofocus></textarea>
+        <div class="input-toolbar">
+          <button class="send-btn anim-lift press-squish" id="sendBtn" title="Invia">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="19" x2="12" y2="5"></line>
+              <polyline points="5 12 12 5 19 12"></polyline>
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="sidebar-right" role="complementary" aria-label="Pipeline ambienti" style="content-visibility: auto; contain-intrinsic-size: 0 500px;">
+    <div class="sr-head">
+      <div class="sr-title">Pipeline Ambienti</div>
+      <div class="sr-sub">LIA · selezione automatica in base al task</div>
+    </div>
+
+    <div class="step-panel" id="stepPanel">
+      <div class="step">
+        <div class="step-head"><span class="step-num">1</span><span class="step-title">Scelta ambiente</span></div>
+        <div class="slot" id="envSlot" aria-live="polite">—</div>
+        <div class="env-chosen" id="envChosen"></div>
+      </div>
+      <div class="step">
+        <div class="step-head"><span class="step-num">2</span><span class="step-title">Skill utilizzate</span></div>
+        <ul class="skill-list" id="skillList"><li class="skill-empty">Nessuna skill caricata</li></ul>
+      </div>
+    </div>
+
+    <div class="metro" id="metro">
+      <div class="metro-line"></div>
+
+      <button class="stop press-squish" data-harness="aider" style="--harness-color:#10b981" aria-label="Aider: Pair programming, codice e refactor">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">Aider <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">Pair programming · codice e refactor</div>
+        </div>
+      </button>
+
+      <button class="stop press-squish" data-harness="opencode" style="--harness-color:#f97316" aria-label="OpenCode: Debug, fix, esecuzione a livello di sistema">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">OpenCode <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">Debug · fix · esecuzione a livello di sistema</div>
+        </div>
+      </button>
+
+      <button class="stop press-squish" data-harness="hermes" style="--harness-color:#3b82f6" aria-label="Hermes Agent: Test, verifica, analisi">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">Hermes Agent <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">Test · verifica · analisi</div>
+        </div>
+      </button>
+
+      <button class="stop press-squish" data-harness="deepseek" style="--harness-color:#a855f7" aria-label="DeepSeek Harness: Tool reali">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">Deepseek <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">DeepSeek Harness (dsh) · tool reali</div>
+        </div>
+      </button>
+
+      <button class="stop press-squish" data-harness="vscode" style="--harness-color:#0098ff" aria-label="VS Code: Task precise, agente Continue + editor">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">VS Code <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">Task precise · agente Continue + editor</div>
+        </div>
+      </button>
+
+      <button class="stop press-squish" data-harness="antigravity" style="--harness-color:#8b5cf6" aria-label="Antigravity: Agente Continue, workspace Antigravity IDE">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">Antigravity <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">Agente Continue · workspace Antigravity IDE</div>
+        </div>
+      </button>
+
+      <button class="stop press-squish" data-harness="claude" style="--harness-color:#e07856" aria-label="Claude Code: CLI Claude Code">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">Claude Code <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">Claude Code CLI</div>
+        </div>
+      </button>
+
+      <button class="stop press-squish" data-harness="codex" style="--harness-color:#64748b" aria-label="Codex: CLI Codex, secondo parere GPT">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">Codex <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">Codex CLI · secondo parere GPT</div>
+        </div>
+      </button>
+
+      <button class="stop press-squish" data-harness="copilot" style="--harness-color:#24292f" aria-label="Copilot: GitHub Copilot CLI, workflow GitHub">
+        <div class="stop-dot-wrap"><div class="stop-dot"></div></div>
+        <div class="stop-info">
+          <div class="stop-name">Copilot <span class="badge-sel">ATTIVO</span></div>
+          <div class="stop-desc">GitHub Copilot CLI · workflow GitHub</div>
+        </div>
+      </button>
+    </div>
+
+    <div class="sr-stats">
+      <div class="stat">
+        <div class="n" id="statTotal">0</div>
+        <div class="l">Task</div>
+        <div class="stat-spark" aria-label="Andamento task" tabindex="0" role="img"
+           style="--spark-values: 100, 80, 60, 85, 75, 90; --spark-max: 100; --spark-color: #10b981;"
+           data-spark-values="100,80,60,85,75,90" data-spark-max="100" data-spark-color="#10b981">
+          <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+            <polyline class="spark-line" stroke="var(--spark-color)" stroke-width="2" fill="none"></polyline>
+            <g class="spark-points" aria-hidden="true"></g>
+          </svg>
+          <div class="stat-spark-data-table" aria-hidden="true">
+            <table><thead><tr><th>Step</th><th>Valore</th></tr></thead><tbody><tr><td>Inizio</td><td>100%</td></tr><tr><td>Punto 1</td><td>80%</td></tr><tr><td>Punto 2</td><td>60%</td></tr><tr><td>Punto 3</td><td>85%</td></tr><tr><td>Punto 4</td><td>75%</td></tr><tr><td>Fine</td><td>90%</td></tr></tbody></table>
+          </div>
+        </div>
+      </div>
+      <div class="stat">
+        <div class="n" id="statCtx">0</div>
+        <div class="l">Contesto</div>
+        <div class="stat-spark" aria-label="Andamento contesto" tabindex="0" role="img"
+           style="--spark-values: 100, 75, 85, 90, 95, 98; --spark-max: 100; --spark-color: #38bdf8;"
+           data-spark-values="100,75,85,90,95,98" data-spark-max="100" data-spark-color="#38bdf8">
+          <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+            <polyline class="spark-line" stroke="var(--spark-color)" stroke-width="2" fill="none"></polyline>
+            <g class="spark-points" aria-hidden="true"></g>
+          </svg>
+          <div class="stat-spark-data-table" aria-hidden="true">
+            <table><thead><tr><th>Step</th><th>Valore</th></tr></thead><tbody><tr><td>Inizio</td><td>100%</td></tr><tr><td>Punto 1</td><td>75%</td></tr><tr><td>Punto 2</td><td>85%</td></tr><tr><td>Punto 3</td><td>90%</td></tr><tr><td>Punto 4</td><td>95%</td></tr><tr><td>Fine</td><td>98%</td></tr></tbody></table>
+          </div>
+        </div>
+      </div>
+      <div class="stat">
+        <div class="n" id="statLast">—</div>
+        <div class="l">Ambiente</div>
+        <div class="stat-spark" aria-label="Andamento ambienti" tabindex="0" role="img"
+           style="--spark-values: 50, 45, 55, 40, 60, 50; --spark-max: 100; --spark-color: #f97316;"
+           data-spark-values="50,45,55,40,60,50" data-spark-max="100" data-spark-color="#f97316">
+          <svg viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true">
+            <polyline class="spark-line" stroke="var(--spark-color)" stroke-width="2" fill="none"></polyline>
+            <g class="spark-points" aria-hidden="true"></g>
+          </svg>
+          <div class="stat-spark-data-table" aria-hidden="true">
+            <table><thead><tr><th>Step</th><th>Valore</th></tr></thead><tbody><tr><td>Inizio</td><td>50%</td></tr><tr><td>Punto 1</td><td>45%</td></tr><tr><td>Punto 2</td><td>55%</td></tr><tr><td>Punto 3</td><td>40%</td></tr><tr><td>Punto 4</td><td>60%</td></tr><tr><td>Fine</td><td>50%</td></tr></tbody></table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Lightweight harness distribution bar chart (ChartsCSS-inspired) -->
+    <table class="chart-bar" role="graphics-document" aria-label="Distribuzione task per ambiente" id="harnessChart" hidden
+           data-show-grid data-grid-steps="5" data-show-y-axis data-show-values data-spacing="2">
+      <caption>Task per ambiente</caption>
+      <thead>
+        <tr>
+          <th scope="col">Ambiente</th>
+          <th scope="col">Task</th>
+          <th scope="col">Distribuzione</th>
+        </tr>
+      </thead>
+      <tbody id="harnessChartBody"></tbody>
+    </table>
+
+    <div class="ctx-wrap" id="ctxWrap">
+      <div class="ctx-head" style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+        <span>Contesto sessione</span>
+        <span id="ctxText">0 / 200K token stimati · 0%</span>
+        <div class="ctx-gauge" aria-hidden="true" id="ctxGauge"></div>
+      </div>
+      <div class="ctx-bar" role="progressbar" aria-label="Contesto sessione" aria-valuemin="0" aria-valuemax="200000" aria-valuenow="0" id="ctxBar"
+           data-segments="8" data-min-value="0" data-max-value="200000" data-warning-threshold="150000" data-danger-threshold="180000">
+        <div class="ctx-fill" id="ctxFill" style="width:0%"></div>
+        <div class="ctx-segments" aria-hidden="true"></div>
+      </div>
+      <div class="ctx-note" id="ctxNote" hidden>Compattazione automatica eseguita: i turni vecchi sono stati riassunti, gli ultimi restano intatti.</div>
+    </div>
+  </aside>
+
+</div>
+
+  <div class="cmd-palette-overlay" id="cmdPaletteOverlay" role="dialog" aria-modal="true" aria-label="Palette comandi">
+    <div class="cmd-palette">
+      <div class="cmd-palette-hint" aria-hidden="true"><kbd id="cmdPaletteHintKey"></kbd> per aprire</div>
+      <input type="text" class="cmd-palette-input" id="cmdPaletteInput" placeholder="Cerca comandi…" aria-label="Cerca comandi" autocomplete="off" spellcheck="false">
+      <div class="cmd-palette-list" id="cmdPaletteList" role="listbox"></div>
+      <div class="cmd-palette-footer" id="cmdPaletteFooter" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <div class="shortcuts-overlay" id="shortcutsOverlay" role="dialog" aria-modal="true" aria-label="Scorciatoie da tastiera">
+    <div class="shortcuts-modal">
+      <div class="shortcuts-header">
+        <span class="shortcuts-title">Scorciatoie da tastiera</span>
+        <button class="shortcuts-close press-squish" id="shortcutsClose" aria-label="Chiudi" title="Chiudi (Esc)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="18" height="18" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="shortcuts-content" id="shortcutsContent"></div>
+      <div class="shortcuts-footer">
+    Premi <kbd>F1</kbd> o <kbd>⌘</kbd>+<kbd>/</kbd> per riaprire
+    <button class="shortcuts-copy press-squish" id="shortcutsCopyBtn" aria-label="Copia scorciatoie come Markdown" title="Copia scorciatoie come Markdown">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+      <span>Copia Markdown</span>
+    </button>
+  </div>
+    </div>
+  </div>
+
+  
+</body>
+</html>

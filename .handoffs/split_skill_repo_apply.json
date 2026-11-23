@@ -1,0 +1,26 @@
+{
+  "modalita": "apply",
+  "timestamp": "2026-11-22T04:12:31.076003+00:00",
+  "sorgente": "vault_skill_repo",
+  "prima": {
+    "totale": 455,
+    "repo": 300,
+    "skill": 155,
+    "attesi_workorder": {
+      "repo": 297,
+      "skill": 155
+    },
+    "sorgente_invariata": 455
+  },
+  "scritti": {
+    "vault_repo": 300,
+    "vault_skill": 155
+  },
+  "dopo": {
+    "vault_repo": 300,
+    "vault_skill": 155,
+    "vault_skill_repo": 455
+  },
+  "verifica_ok": true,
+  "nota": "Attesi workorder 297/155; dati reali 300/155. Nessun documento scartato."
+}
