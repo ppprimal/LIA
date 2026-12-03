@@ -8,7 +8,7 @@ sys.path.insert(0, "/Users/apple/Desktop/LIA/database_sessions")
 from store_sessions import redact
 import chromadb
 
-GRAFO = "/Volumes/OMEGA_rw/LIA_NOTTE_2026-11-18/VAULT/grafo.json"
+GRAFO = "/Users/apple/Desktop/LIA/database_vault/vault_grafo/grafo.json"
 CHROMA_DIR = "/Users/apple/Desktop/LIA/database_vault/chroma"
 
 def embed_batch(texts):

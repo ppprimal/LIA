@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Vault LIA: grafo leggero + caricamento Chroma dagli strati gia estratti.
 Sorgenti (OMEGA/LIA_NOTTE_2026-11-18): VAULT/{prompts,timeline,lessico}.json*,
-CORA_VISIONE/estra/*.json (estrazioni AI con citazioni).
 Output: VAULT/grafo.json (nodi/archi), Chroma locale in database_vault/chroma
 collection vault_eventi + vault_lessico. Idraulica deterministica, embedding Ollama.
 Incrementale: rilanciabile, upsert per id stabile."""
-import json, os, re, sys, glob
+import json, os, re, sys
 sys.path.insert(0, "/Users/apple/Desktop/LIA/database_sessions")
 from store_sessions import embed, redact  # riuso: embedding Ollama + redazione fail-closed
 import chromadb
@@ -21,10 +20,6 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 lessico = json.load(open(f"{VAULT}/lessico.json"))
 timeline = [json.loads(l) for l in open(f"{VAULT}/timeline.jsonl")]
 estra = []
-for f in glob.glob(f"{ROOT}/CORA_VISIONE/estra/*.json"):
-    try: estra.append(json.load(open(f)))
-    except: pass
-
 # ---------- GRAFO ----------
 nodes, edges = {}, []
 def node(nid, label, ntype):

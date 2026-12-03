@@ -1,0 +1,14 @@
+{
+  "collezione": "vault_graphify",
+  "conteggio": 23816,
+  "prima": 23816,
+  "aggiunti": 0,
+  "candidati": 14826,
+  "nodi_grafo": 11576,
+  "archi_grafo": 14131,
+  "modello_embedding": "embeddinggemma-2:740m",
+  "dimensione": 768,
+  "chroma_dir": "/Users/apple/Desktop/LIA/database_vault/chroma",
+  "grafico": "/Users/apple/Desktop/LIA/graphify-out/graph.json",
+  "secondi": 3.3
+}

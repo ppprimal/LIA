@@ -1,0 +1,54 @@
+.container {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 600;
+  pointer-events: none;
+}
+.item {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  min-width: 260px;
+  max-width: 420px;
+  box-shadow: var(--lia-shadow);
+  border: 1px solid var(--lia-border);
+  background: var(--lia-bg-panel);
+  color: var(--lia-text);
+  animation: slideIn 160ms ease;
+  font-size: 13px;
+}
+@keyframes slideIn {
+  from { transform: translatex(120px); opacity: 0; }
+  to { transform: translatex(0); opacity: 1; }
+}
+.kind {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  opacity: 0.8;
+}
+.title { font-weight: 600; flex: 1; }
+.detail { font-size: 12px; color: var(--lia-text-muted); flex: 1; opacity: 0.9; }
+.close {
+  opacity: 0.5;
+  padding: 4px;
+  line-height: 1;
+  border-radius: 4px;
+}
+.close:hover { opacity: 1; background: var(--lia-border); }
+.success { border-left: 3px solid var(--lia-success); }
+.success .kind { color: var(--lia-success); }
+.error { border-left: 3px solid var(--lia-failed); }
+.error .kind { color: var(--lia-failed); }
+.warning { border-left: 3px solid var(--lia-queued); }
+.warning .kind { color: var(--lia-queued); }
+.info { border-left: 3px solid var(--lia-running); }
+.info .kind { color: var(--lia-running); }

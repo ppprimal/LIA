@@ -14,6 +14,8 @@ const LOG_DIR = process.env.LIA_AUTO_INGEST_LOG_DIR || '/Volumes/OMEGA_rw/LIA_LO
 const INGEST_SCRIPTS = [
   { script: 'tools/session_loop.py', args: ['--batch-size', '5', '--batches', '1'], name: 'sessions' },
   { script: 'database_vault/ingest_grafo.py', args: [], name: 'grafo' },
+  { script: 'database_vault/ingest_graphify.py', args: [], name: 'graphify' },
+  { script: 'database_vault/ingest_handoffs.py', args: [], name: 'handoffs' },
   { script: 'database_vault/ingest_skill_repo.py', args: [], name: 'skill_repo' },
 ];
 

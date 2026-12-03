@@ -2,8 +2,13 @@
 
 /**
  * MCP Code Mode - modulo backend che permette di comporre chiamate MCP
- * in una sandbox JS (vm module). Espone un'API unificata tools.<categoria>.<metodo>()
+ * tramite il modulo vm di Node. Espone un'API unificata tools.<categoria>.<metodo>()
  * orchestrando chiamate MCP tramite mcpCall / listMcpTools / listMcpServers.
+ *
+ * NOTA: vm NON e' un confine di sicurezza. Questo e' un esecutore comodo,
+ * non una sandbox. L'isolamento di sicurezza va affidato al chiamante:
+ * di default Code Mode abilita tutti i server MCP abilitati nel registry;
+ * passare options.servers restringe l'esecuzione ai soli server indicati.
  *
  * Uso nello script utente:
  *   const files = await tools.filesystem.list({ path: '/tmp' });
@@ -75,7 +80,11 @@ async function buildToolsApi(servers) {
 }
 
 /**
- * Esegue uno script JS in sandbox con API tools MCP unificata.
+ * Esegue uno script JS tramite il modulo vm di Node con API tools MCP unificata.
+ * NOTA: vm non e' un confine di sicurezza (esecutore comodo, non sandbox).
+ * Senza options.servers si abilitano TUTTI i server MCP abilitati nel registry
+ * (non hardcoded), cosi Code Mode puo chiamare ogni tool senza limite pratico
+ * di numero; la lista esplicita resta un override per chi vuole limitarli.
  * @param {string} script - Codice JS da eseguire (supporta top-level await).
  * @param {Object} options - { servers?: Array<{name: string}>, timeout?: number }
  * @returns {Promise<*>} Risultato dello script (valore di return).
@@ -88,9 +97,42 @@ async function executeCodeMode(script, options = {}) {
   const { servers: serversOpt = null, timeout = CODE_MODE_TIMEOUT_MS } = options;
 
   const listMcpServers = (require('./server')).listMcpServers;
-  const registryServers = serversOpt || listMcpServers();
+  const available = new Map();
+  for (const srv of listMcpServers()) available.set(sanitizeName(srv.name), srv);
 
-  const tools = await buildToolsApi(registryServers);
+  // Code Mode: senza lista esplicita dal chiamante si abilitano TUTTI i server MCP
+  // abilitati nel registry (non hardcoded), cosi tools.github e gli altri non vengono
+  // rifiutati e non c'e un limite pratico di numero (qui non si applica BATCH_SIZE,
+  // riservato al percorso di valutazione/fallback non-Code-Mode in mcp_select.js).
+  // La lista esplicita rimane un override per restringire i server per task.
+  const chosenServers = [];
+  if (serversOpt) {
+    if (!Array.isArray(serversOpt)) {
+      throw new Error('opzione servers deve essere un array di oggetti { name }');
+    }
+    for (const entry of serversOpt) {
+      const name = sanitizeName((entry && entry.name) || '');
+      if (!name || !available.has(name)) {
+        throw new Error('server MCP non consentito o inesistente: ' + String((entry && entry.name) || entry));
+      }
+      chosenServers.push(available.get(name));
+    }
+  } else {
+    for (const srv of available.values()) chosenServers.push(srv);
+  }
+
+  const tools = await buildToolsApi(chosenServers);
+
+  // Rifiuta esplicitamente l'uso di categorie tools non autorizzate nello script
+  // prima di eseguirlo (nessun silent fallback su server non scelti).
+  const authorized = new Set(Object.keys(tools));
+  for (const m of script.matchAll(/tools\.([A-Za-z0-9_]+)/g)) {
+    const cat = m[1];
+    if (!authorized.has(cat)) {
+      const lista = authorized.size ? [...authorized].join(', ') : 'nessuno';
+      throw new Error('server MCP non autorizzato per questo task: tools.' + cat + ' (server consentiti: ' + lista + ')');
+    }
+  }
 
   const globals = { ...SAFE_GLOBALS, tools };
   const context = createContext(globals);

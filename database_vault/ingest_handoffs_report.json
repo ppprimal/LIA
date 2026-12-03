@@ -1,0 +1,13 @@
+{
+  "collezione": "vault_handoffs",
+  "conteggio": 191,
+  "prima": 191,
+  "aggiunti": 0,
+  "candidati": 191,
+  "file_esaminati": 191,
+  "modello_embedding": "embeddinggemma-2:740m",
+  "dimensione": 768,
+  "chroma_dir": "/Users/apple/Desktop/LIA/database_vault/chroma",
+  "handoffs_dir": "/Users/apple/Desktop/LIA/.handoffs",
+  "secondi": 0.0
+}

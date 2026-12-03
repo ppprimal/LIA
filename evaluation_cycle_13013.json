@@ -1,0 +1,9 @@
+{
+  "scores": {"leggibilità": 4.5, "gerarchia": 4.0, "densità": 4.0, "coerenza": 4.5, "identità": 4.5},
+  "weighted_score": 4.28,
+  "divieti_violati": [],
+  "verdict": "KEEP",
+  "notes": "No DIVIETI ASSOLUTI violated. Leggibilità: 4.5 - good contrast #eef2f8/#0f1115, proper focus-visible states, prefers-reduced-motion respected. Gerarchia: 4.0 - consistent typographic scale with relative units, clear visual weight through font-weight, adequate focal points. Densità: 4.0 - functional density appropriate for task app, task input min-height 44px, toolbar 36px, sr-stats removed. Coerenza: 4.5 - comprehensive CSS token system for colors/spacing/radius/motion, consistent component patterns, palette adherence (neutral dark + 1 accent). Identità: 4.5 - strong LIA personality via orange accent #f97316, dark neutral bg #0f1115, intentional design tokens, functional animations with character. Pixel diff 10.053% > 2% threshold. No absolute prohibitions violated.",
+  "pixel_diff_pct": 10.053,
+  "tests_passed": true
+}

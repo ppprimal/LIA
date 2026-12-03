@@ -59,6 +59,32 @@
     }
   });
 
+  // System banner for server 5000 modification prohibition (moved from chat body to banner)
+  function showSystemBanner(message, dismissible = true) {
+    const banner = document.getElementById('systemBanner');
+    if (!banner) return;
+    banner.innerHTML = `
+      <div class="system-banner-content">
+        <span class="system-banner-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+        </span>
+        <span class="system-banner-text">${message}</span>
+      </div>
+      ${dismissible ? '<button class="system-banner-dismiss" type="button" aria-label="Chiudi avviso">Chiudi</button>' : ''}
+    `;
+    banner.hidden = false;
+    const dismissBtn = banner.querySelector('.system-banner-dismiss');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => {
+        banner.hidden = true;
+        try { localStorage.setItem('lia-banner-dismissed', '1'); } catch {}
+      });
+    }
+  }
+
+  // Banner avviso server 5000: tenuto nel markup ma nascosto dalla vista normale
+  // (nessun auto-show all'apertura); resta disponibile se necessario.
+
   function addKeyboardRipple(btn) {
     if (!btn) return;
     btn.addEventListener('keydown', e => {
@@ -136,6 +162,10 @@
   
 ;
 
+  // Last attached files state (shared with task POST body)
+window.lastAttachedFiles = window.lastAttachedFiles || []
+window.lastSelectedFiles = window.lastSelectedFiles || []
+
   const HARNESSES = {
     aider:    { name:'Aider',        color:'#10b981' },
     opencode: { name:'OpenCode',     color:'#f97316' },
@@ -145,7 +175,6 @@
     claude:   { name:'Claude Code',  color:'#e07856' },
     codex:    { name:'Codex',        color:'#64748b' },
     copilot:  { name:'Copilot',      color:'#24292f' },
-    antigravity: { name:'Antigravity', color:'#8b5cf6' },
     'nemotron-fallback': { name:'Nemotron', color:'#eab308' }
   };
 
@@ -177,6 +206,18 @@
 
   const $ = id => document.getElementById(id);
   const taskInput = $('taskInput'), sendBtn = $('sendBtn');
+  // Guard file:// protocol - banner + disabled input
+  if (location.protocol === 'file:') {
+    const banner = document.createElement('div');
+    banner.id = 'fileProtocolBanner';
+    banner.style.cssText = 'position:fixed;top:0;left:0;right:0;background:var(--color-warning-dim);border-bottom:1px solid var(--color-warning);color:var(--color-warning);padding:12px 16px;text-align:center;z-index:1000;font-size:13px;font-weight:500;';
+    banner.innerHTML = '⚠ Stai vedendo la copia su disco: la chat non può funzionare. Apri l\'app LIA Electron oppure <a href="http://127.0.0.1:5000" style="color:var(--color-warning);text-decoration:underline;">http://127.0.0.1:5000</a>';
+    document.body.prepend(banner);
+    // Disable input
+    if (taskInput) taskInput.disabled = true;
+    if (sendBtn) sendBtn.disabled = true;
+    if (taskInput) taskInput.placeholder = 'Apri http://127.0.0.1:5000 per usare la chat';
+  }
   const messagesInner = $('messagesInner'), emptyState = $('emptyState');
   const historyList = $('historyList');
   const statTotal = $('statTotal'), statCtx = $('statCtx'), statLast = $('statLast');
@@ -187,13 +228,28 @@
 
   let busy = false, scanTimer = null;
   let sessionId = null;
+  // Sessione attiva persistente: al ricaricamento della pagina (Electron,
+  // ricarica manuale, cambio focus) si riapre la STESSA conversazione invece
+  // di ripescare tasks[0] o crearne una nuova, che faceva sparire i messaggi.
+  const SESSION_KEY = 'lia-session-id';
+  let sessionLocked = false;
+  function persistSession(sid) {
+    if (!sid) return;
+    try { localStorage.setItem(SESSION_KEY, sid); } catch {}
+  }
+  function storedSession() {
+    try { return localStorage.getItem(SESSION_KEY) || null; } catch { return null; }
+  }
   let pollTimer = null;
-  let lastEventIndex = 0;
+  let lastEventSeq = 0;
+  let streamPrimed = false;
   const bubbles = new Map();
   let seenTaskIds = new Set();
   let pendingTaskId = null;
   let totalTasks = 0;
   const harnessTaskCounts = new Map(); // track tasks per harness for chart
+  const taskChosenHarness = new Map(); // taskId -> harness chosen initially (for fallback correction)
+  const countedTaskIds = new Set();    // taskIds already counted in harnessTaskCounts (idempotent)
   // Sparkline rendering (Charts.css-inspired: data-driven via custom properties)
   function renderSparklines() {
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -273,7 +329,7 @@
       if (labelEl) {
         const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
         const osTheme = prefersDark ? 'scuro' : 'chiaro';
-        const labels = { dark: 'Scuro', light: 'Chiaro', auto: `Auto (${osTheme})` };
+        const labels = { dark: 'Tema scuro', light: 'Tema chiaro', auto: 'Tema automatico' };
         labelEl.textContent = labels[theme] || theme;
       }
     }
@@ -374,23 +430,16 @@
   // Apply to all interactive buttons
   enableCSSRipple('#newTaskBtn, #themeToggle, #emptyCtaBtn, #logoVariantToggle, #sendBtn, .stop, .cmd-palette-item, .shortcuts-close, #errorRetryBtn, #shortcutsCopyBtn, #cmdShortcutBtn');
 
-  // Set command palette hint in topbar (Mac: ⌘K /, others: Ctrl+K /) — inspired by next-cmdk slashToOpen pattern
-  const paletteHint = $('paletteHint');
+  // Set command palette key for sidebar button (Mac: ⌘K, others: Ctrl+K)
   const cmdPaletteHintKey = $('cmdPaletteHintKey');
+  const cmdShortcutKey = $('cmdShortcutKey');
   const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
   const mod = isMac ? '⌘' : 'Ctrl';
-  if (paletteHint) {
-    paletteHint.textContent = `${mod}K /`;
-    paletteHint.setAttribute('aria-label', 'Apri palette comandi');
-    paletteHint.title = `${mod}K o / per aprire la palette comandi`;
-  }
-  if (cmdPaletteHintKey) {
-    cmdPaletteHintKey.textContent = `${mod}K`;
-  }
+  if (cmdPaletteHintKey) cmdPaletteHintKey.textContent = `${mod}K`;
+  if (cmdShortcutKey) cmdShortcutKey.textContent = `${mod}K`;
 
   // Sidebar command palette shortcut button (inspired by neatui-Vanilla nav Ctrl+K button)
   const cmdShortcutBtn = $('cmdShortcutBtn');
-  const cmdShortcutKey = $('cmdShortcutKey');
   if (cmdShortcutBtn && cmdShortcutKey) {
     cmdShortcutKey.textContent = `${mod}K`;
     cmdShortcutBtn.addEventListener('click', () => {
@@ -400,6 +449,19 @@
         const event = new KeyboardEvent('keydown', { key: isMac ? 'Meta' : 'Control', metaKey: isMac, ctrlKey: !isMac, key: 'k' });
         document.dispatchEvent(event);
       }
+    });
+  }
+
+  // Pipeline collapse toggle (sidebar-right)
+  const pipelineToggle = $('pipelineToggle') || document.querySelector('.pipeline-toggle');
+  if (pipelineToggle) {
+    pipelineToggle.addEventListener('click', () => {
+      const html = document.documentElement;
+      const isExpanded = html.getAttribute('data-pipeline') === 'expanded';
+      html.setAttribute('data-pipeline', isExpanded ? 'collapsed' : 'expanded');
+      try { localStorage.setItem('lia-pipeline-collapsed', isExpanded ? '1' : '0'); } catch {}
+      pipelineToggle.setAttribute('aria-label', isExpanded ? 'Espandi Pipeline Ambienti' : 'Chiudi Pipeline Ambienti');
+      pipelineToggle.title = isExpanded ? 'Espandi Pipeline Ambienti' : 'Chiudi Pipeline Ambienti';
     });
   }
 
@@ -563,13 +625,18 @@
     const s = stops.find(x => x.dataset.harness === harness);
     if (s) s.classList.add('selected');
     statLast.textContent = (HARNESSES[harness]?.name || harness).split(' ')[0];
-    updateHarnessChart(harness);
+    // Counting moved to done handler for idempotent per-task counting
   }
 
   function updateHarnessChart(harness) {
     if (!harnessChart || !harnessChartBody) return;
     const count = (harnessTaskCounts.get(harness) || 0) + 1;
     harnessTaskCounts.set(harness, count);
+    renderHarnessChart();
+  }
+
+  function renderHarnessChart() {
+    if (!harnessChart || !harnessChartBody) return;
     const total = Array.from(harnessTaskCounts.values()).reduce((a, b) => a + b, 0);
     const maxCount = Math.max(...harnessTaskCounts.values(), 1);
 
@@ -598,6 +665,24 @@
     harnessChart.hidden = false;
   }
 
+  function correctHarnessChartForFallback(actualHarness, originalHarness, taskId) {
+    if (!harnessChart || !harnessChartBody) return;
+
+    // Idempotent: count this task once with the final effective harness
+    if (!countedTaskIds.has(taskId)) {
+      const actualCount = (harnessTaskCounts.get(actualHarness) || 0) + 1;
+      harnessTaskCounts.set(actualHarness, actualCount);
+      countedTaskIds.add(taskId);
+    }
+
+    // Update Metro selection to actual harness
+    stops.forEach(s => s.classList.remove('selected', 'scan'));
+    const actualStop = stops.find(x => x.dataset.harness === actualHarness);
+    if (actualStop) actualStop.classList.add('selected');
+    statLast.textContent = (HARNESSES[actualHarness]?.name || actualHarness).split(' ')[0];
+    renderHarnessChart();
+  }
+
   // ---------------- STEP PANEL ----------------
   const envSlot = $('envSlot'), envChosen = $('envChosen'), skillList = $('skillList');
   const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -620,8 +705,8 @@
 
   function stepReset() {
     clearTimeout(cycleTimer); cycleTimer = null;
-    envSlot.textContent = reduceMotion ? '—' : (cycleNames[0] || '—');
-    envChosen.textContent = '';
+    envSlot.textContent = 'Nessun task in corso';
+    envChosen.textContent = 'Avvia un task per vedere i passi della pipeline';
     skillList.innerHTML = '<li class="skill-empty">Nessuna skill caricata</li>';
   }
 
@@ -630,7 +715,7 @@
     if (reduceMotion || !cycleNames.length) return;
     let i = 0, delay = 60;
     const tick = () => {
-      envSlot.textContent = cycleNames[i % cycleNames.length];
+      envSlot.textContent = 'Analisi task\u2026 ' + cycleNames[i % cycleNames.length];
       i++;
       delay = Math.min(340, Math.round(delay * 1.18));
       cycleTimer = setTimeout(tick, delay);
@@ -640,10 +725,10 @@
 
   function stepLock(data) {
     clearTimeout(cycleTimer); cycleTimer = null;
-    const h = data && data.recommendedHarness;
-    const name = h ? harnessDisplayName(h) : '—';
-    envSlot.textContent = name;
-    envChosen.textContent = h ? ('Ambiente scelto: ' + name) : '';
+    // La risposta immediata contiene solo un consigliato provvisorio (fallback):
+    // NON mostrarlo come ambiente scelto. L'ambiente vero arriva con l'evento 'harness'.
+    envSlot.textContent = 'Decisione ambiente in corso…';
+    envChosen.textContent = 'Amministratore al lavoro: l ambiente effettivo viene mostrato appena deciso (evento harness).';
     const skills = (data && data.skills) || [];
     const names = skills.map(s => (s && typeof s === 'object') ? s.name : s).filter(Boolean);
     if (names.length) {
@@ -654,14 +739,204 @@
         skillList.appendChild(li);
       });
     } else {
-      skillList.innerHTML = '<li class="skill-empty">Nessuna skill caricata</li>';
+      skillList.innerHTML = '<li class="skill-empty">Nessuna skill utilizzata</li>';
     }
+  }
+
+  function stepLockFallback(harness, rationale) {
+    clearTimeout(cycleTimer); cycleTimer = null;
+    const name = harness ? harnessDisplayName(harness) : '—';
+    envSlot.textContent = name;
+    envChosen.textContent = harness ? ('Ambiente effettivo (fallback): ' + name + (rationale ? ' \u2014 ' + rationale : '')) : '';
+    // Skills list unchanged
   }
 
   stepReset();
 
   // ---------------- CHAT ----------------
   function esc(t){ const d=document.createElement('div'); d.textContent=t; return d.innerHTML; }
+  function shortTaskName(t){ const s=String(t||'').trim(); const first=s.split(/\r?\n|\r|\n/)[0]; return first.length>60?first.slice(0,60)+'…':first; }
+
+  // --- File attach handler ---
+  const attachBtn = $('attachBtn'), fileInput = document.getElementById('fileInput'), attachedFiles = $('attachedFiles')
+  // `attached` deve stare fuori dal blocco: renderAttachedFiles() la usa anche
+  // quando il pulsante non esiste, altrimenti ReferenceError e script morto.
+  let attached = []
+  if (attachBtn && fileInput && attachedFiles) {
+    attachBtn.addEventListener('click', (e) => { e.stopPropagation(); fileInput.click() })
+    fileInput.addEventListener('change', async (e) => {
+      const files = Array.from(fileInput.files || [])
+      if (!files.length) return
+      const maxSize = 5 * 1024 * 1024 // 5MB limit per DESIGN_RULES
+      const validTypes = ['image/', 'video/', 'application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument', 'text/plain']
+      const invalid = files.filter(f => {
+        return f.size > maxSize || !validTypes.some(t => f.type.startsWith(t) || f.name.match(/\.(pdf|doc|docx|txt)$/i))
+      })
+      if (invalid.length) {
+        alert('File troppo grandi (>5MB) o tipi non supportati: ' + invalid.map(f => f.name).join(', '))
+        return
+      }
+      const formData = new FormData()
+      files.forEach(f => formData.append('files', f))
+      attachBtn.disabled = true
+      attachBtn.textContent = 'Upload in corso…'
+      try {
+        const res = await fetch('/api/chat/upload', {method: 'POST', body: formData})
+        const data = await res.json()
+        if (!res.ok) throw new Error(data.error || 'Upload fallito')
+        attached = [...attached, ...data.uploaded].map(f => ({name: f.name, path: f.path, size: f.size}))
+        renderAttachedFiles()
+        attachBtn.disabled = false
+        attachBtn.textContent = 'Allega file'
+        // Clear file input for re-selection
+        const dt = new DataTransfer()
+        attached.forEach(f => dt.items.add(new File([], f.name, {type: f.type})))
+        fileInput.files = dt.files
+      } catch (err) {
+        console.error('Upload error:', err)
+        alert('Errore upload: ' + err.message)
+        attachBtn.disabled = false
+        attachBtn.textContent = 'Allega file'
+      }
+    })
+    // Click outside the button closes file picker
+    document.addEventListener('click', (e) => {
+      if (!attachBtn.contains(e.target) && !fileInput.contains(e.target)) {
+        // optional: hide picker, but we keep it open
+      }
+    })
+    // Remove individual file
+    attachedFiles.addEventListener('click', (e) => {
+      const removeBtn = e.target.closest('.remove')
+      if (removeBtn) {
+        const fileName = removeBtn.dataset.name
+        attached = attached.filter(f => f.name !== fileName)
+        renderAttachedFiles()
+      }
+    })
+  }
+  function renderAttachedFiles() {
+    if (!attachedFiles) return
+    // Save global state for task POST
+    window.lastAttachedFiles = attached.map(f => ({name: f.name, path: f.path, size: f.size}))
+    if (attached.length === 0) {
+      attachedFiles.classList.add('hidden')
+      attachedFiles.innerHTML = ''
+      return
+    }
+    attachedFiles.classList.remove('hidden')
+    attachedFiles.innerHTML = attached.map(f => `
+      <div class="attached-file" data-name="${f.name}">
+        <span class="file-name">${f.name}${f.size ? ' (' + (f.size < 1024 ? f.size + ' B' : (f.size/1024).toFixed(1) + ' KB') + ')' : ''}</span>
+        <span class="remove" data-name="${f.name}">×</span>
+      </div>`).join('')
+  }
+  // Initialize
+  renderAttachedFiles()
+  // -------------------------------------------
+
+  // --- Explicit file selection for modification ---
+  const browseFilesBtn = $('browseFilesBtn'), fileChips = $('fileChips')
+  let selectedModificationFiles = []
+  if (browseFilesBtn && fileChips) {
+    browseFilesBtn.addEventListener('click', async (e) => {
+      e.stopPropagation()
+      try {
+        const res = await fetch('/api/workspace/files')
+        const data = await res.json()
+        const files = (data && data.uploaded) || []
+        // Elenca file REALI con path assoluti nelle chip (non picker locale del browser)
+        selectedModificationFiles = files.slice(0, 5).map(f => ({
+          name: f.name,
+          path: f.path,
+          size: f.size || null,
+          type: f.type || 'file'
+        }))
+        window.lastSelectedFiles = selectedModificationFiles.map(f => ({name: f.name, path: f.path, size: f.size}))
+        renderFileChips()
+      } catch (err) {
+        console.error('Lista file workspace error:', err)
+        alert('Impossibile elencare i file del workspace: ' + err.message)
+      }
+    })
+    // Render file chips
+    function renderFileChips() {
+      if (selectedModificationFiles.length === 0) {
+        fileChips.classList.add('hidden')
+        fileChips.innerHTML = ''
+        return
+      }
+      fileChips.classList.remove('hidden')
+      fileChips.innerHTML = selectedModificationFiles.map((f, i) => `
+        <div class="file-chip" data-index="${i}">
+          <span class="file-chip-name" title="${f.path}">${f.name}</span>
+          <span class="file-chip-path" style="font-size:11px;opacity:0.6">${f.path}</span>
+          <span class="file-chip-remove" data-index="${i}">×</span>
+        </div>`).join('')
+      // Add remove listeners
+      fileChips.querySelectorAll('.file-chip-remove').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          const idx = parseInt(btn.dataset.index, 10)
+          selectedModificationFiles = selectedModificationFiles.filter((_, i) => i !== idx)
+          renderFileChips()
+        })
+      })
+    }
+    // Initialize
+    renderFileChips()
+  }
+  // -------------------------------------------
+
+  function humanizeStatus(text) {
+    if (!text) return '';
+    const t = text.toLowerCase();
+    if (t.includes('stalled') || t.includes('nessuna attivita') || t.includes('no activity')) {
+      return 'Il modello non risponde, riprovo...';
+    }
+    if (t.includes('ritento') || t.includes('retry')) {
+      return 'Riprovo...';
+    }
+    if (t.includes('timeout') || t.includes('scaduto')) {
+      return 'Tempo scaduto, riprovo...';
+    }
+    if (t.includes('errore') || t.includes('error') || t.includes('fallito') || t.includes('failed')) {
+      return 'Errore, riprovo...';
+    }
+    if (t.includes('connessione') || t.includes('connection') || t.includes('server offline')) {
+      return 'Problema di connessione...';
+    }
+    if (t.includes('caricamento') || t.includes('loading') || t.includes('inizializzazione')) {
+      return 'Caricamento in corso...';
+    }
+    if (t.includes('elaborazione') || t.includes('processing') || t.includes('thinking')) {
+      return 'Elaborazione in corso...';
+    }
+    if (t.length > 80) {
+      return 'In lavorazione...';
+    }
+    return text;
+  }
+
+  function isTrivialResult(text) {
+    if (!text) return true;
+    const t = text.trim().toLowerCase();
+    return t === 'ok' || t === 'ok.' || t === 'fatto' || t === 'completato' || t === 'done' || t === 'success' || t === 'nessuno' || t === 'none' || t === '-' || t.length <= 3;
+  }
+
+  function shouldRenderSummary(responseText, summary) {
+    if (!summary) return false;
+    const hasMeaningfulRisultato = summary.risultato && !isTrivialResult(summary.risultato);
+    const hasMeaningfulChiavi = Array.isArray(summary.chiavi) && summary.chiavi.some(k => !isTrivialResult(k));
+    const hasErrori = Array.isArray(summary.errori) && summary.errori.length > 0;
+    const hasNextActions = Array.isArray(summary.next_actions) && summary.next_actions.length > 0;
+    if (!hasMeaningfulRisultato && !hasMeaningfulChiavi && !hasErrori && !hasNextActions) {
+      return false;
+    }
+    if (hasMeaningfulRisultato && responseText && responseText.toLowerCase().includes(summary.risultato.toLowerCase())) {
+      return hasMeaningfulChiavi || hasErrori || hasNextActions;
+    }
+    return true;
+  }
 
   function scrollMessagesBottom(smooth) {
     const box = $('messages');
@@ -696,7 +971,7 @@
       <div class="msg-ai">
         <div class="msg-ai-head">
           <span class="tag" style="background:${h.color}1e;color:${h.color}">${h.name}</span>
-          <span class="live-tag">streaming</span>
+          <span class="live-tag">In lavorazione\u2026</span>
           <span class="status-line"></span>
         </div>
         <div class="tool-log"></div>
@@ -740,8 +1015,9 @@
     s.body.classList.remove('streaming');
     s.body.classList.add('msg-content-in');
     const state = fallback ? 'fallback' : 'completato';
-    s.liveTag.textContent = fallback ? 'fallback Nemotron' : 'completato';
+    s.liveTag.textContent = fallback ? 'Modello di riserva (Nemotron)' : 'Completato';
     s.liveTag.dataset.state = state;
+    if (s.statusEl) s.statusEl.textContent = '';
     if (harness && HARNESSES[harness]) {
       const h = HARNESSES[harness];
       s.tag.textContent = h.name;
@@ -764,7 +1040,12 @@
       totalTasks++;
       statTotal.textContent = totalTasks;
     } else if (eventName === 'harness') {
+      // Record the initially chosen harness for this taskId (for fallback correction)
+      if (!taskChosenHarness.has(d.taskId)) {
+        taskChosenHarness.set(d.taskId, d.harness);
+      }
       metroLock(d.harness);
+      stepLockFallback(d.harness, d.rationale);
       statCtx.textContent = d.contextLength || 0;
       const s = ensureBubble(d.taskId, d.harness);
       const h = HARNESSES[d.harness] || HARNESSES['nemotron-fallback'];
@@ -790,7 +1071,7 @@
       }
     } else if (eventName === 'status') {
       const s = bubbles.get(d.taskId);
-      if (s) s.statusEl.textContent = d.text;
+      if (s) s.statusEl.textContent = humanizeStatus(d.text);
     } else if (eventName === 'tool') {
       const s = bubbles.get(d.taskId);
       if (s) {
@@ -814,19 +1095,28 @@
       }
     } else if (eventName === 'meta') {
       const s = bubbles.get(d.taskId);
-      if (s) s.statusEl.textContent = d.text;
+      if (s) s.statusEl.textContent = humanizeStatus(d.text);
     } else if (eventName === 'token') {
       const s = bubbles.get(d.taskId);
       if (s) {
         if (s.skeletonDelayId) { clearTimeout(s.skeletonDelayId); s.skeletonDelayId = null; }
         if (s.skeletonEl && s.skeletonEl.isConnected) { s.skeletonEl.remove(); }
-        s.text += d.delta;
+        const delta = d.delta || '';
+        if (s.text === delta) {
+          // Duplicato esatto: ignora
+        } else if (s.text && delta.startsWith(s.text)) {
+          // Delta contiene il testo corrente come prefisso: sostituzione completa (es. OpenCode)
+          s.text = delta;
+        } else {
+          // Chunk incrementale (es. Hermes, Dsh, Claude, Codex): appendi
+          s.text += delta;
+        }
         s.body.textContent = s.text;
         $('messages').scrollTop = $('messages').scrollHeight;
       }
     } else if (eventName === 'summary') {
       const s = bubbles.get(d.taskId);
-      if (s && d.summary) {
+      if (s && d.summary && shouldRenderSummary(s.text, d.summary)) {
         const container = s.body.parentElement;
         if (container && !container.querySelector('.summary-box')) {
           const sum = d.summary;
@@ -836,19 +1126,19 @@
           title.className = 'summary-title';
           title.textContent = 'Riassunto';
           box.appendChild(title);
-          if (sum.risultato) {
+          if (sum.risultato && !isTrivialResult(sum.risultato)) {
             const r = document.createElement('p');
             r.className = 'summary-risultato';
             r.textContent = sum.risultato;
             box.appendChild(r);
           }
-          if (Array.isArray(sum.chiavi) && sum.chiavi.length) {
+          if (Array.isArray(sum.chiavi) && sum.chiavi.length && sum.chiavi.some(k => !isTrivialResult(k))) {
             const label = document.createElement('div');
             label.className = 'summary-label';
             label.textContent = 'Chiavi:';
             box.appendChild(label);
             const ul = document.createElement('ul');
-            sum.chiavi.forEach(k => {
+            sum.chiavi.filter(k => !isTrivialResult(k)).forEach(k => {
               const li = document.createElement('li');
               li.textContent = k;
               ul.appendChild(li);
@@ -881,14 +1171,34 @@
             });
             box.appendChild(ul);
           }
-          s.body.after(box);
-          $('messages').scrollTop = $('messages').scrollHeight;
+          if (box.children.length > 1) {
+            s.body.after(box);
+            $('messages').scrollTop = $('messages').scrollHeight;
+          }
         }
       }
     } else if (eventName === 'done') {
       finishBubble(d.taskId, d.text, d.harness, d.fallback);
+      // Idempotent counting: each taskId contributes ONCE with the final effective harness
+      const effectiveHarness = d.harness;
+      const isFallback = d.fallback === true;
+      const originalHarness = d.originalHarness || taskChosenHarness.get(d.taskId);
+
+      if (isFallback && effectiveHarness && originalHarness) {
+        stepLockFallback(effectiveHarness, 'Fallback automatico da ' + originalHarness);
+        correctHarnessChartForFallback(effectiveHarness, originalHarness, d.taskId);
+      } else if (effectiveHarness && !countedTaskIds.has(d.taskId)) {
+        // First time counting this task: count the effective harness
+        countedTaskIds.add(d.taskId);
+        updateHarnessChart(effectiveHarness);
+        // Ensure metro selection and statLast reflect the effective harness
+        metroLock(effectiveHarness);
+      }
+      // Clean up tracking for this taskId
+      taskChosenHarness.delete(d.taskId);
+
       if (d.summary) handleEvent('summary', { taskId: d.taskId, summary: d.summary });
-      if (d.taskId === pendingTaskId) { pendingTaskId = null; setBusy(false); taskInput.focus(); }
+      finishTask(d.taskId);
     } else if (eventName === 'error') {
       let msg = 'errore di connessione';
       try { msg = d.message; } catch {}
@@ -901,7 +1211,8 @@
         s.liveTag.textContent = 'errore';
         s.liveTag.dataset.state = 'errore';
       }
-      if (d.taskId === pendingTaskId) { metroReset(); pendingTaskId = null; setBusy(false); taskInput.focus(); }
+      if (d.taskId === pendingTaskId) { metroReset(); }
+      finishTask(d.taskId);
     } else if (eventName === 'context') {
       const t = d.tokens||0, lim = d.limit||200000, pct = d.pct!=null ? d.pct : Math.min(100, Math.round(t/lim*100));
       const warnThresh = parseInt(ctxBar.dataset.warningThreshold || '150000', 10);
@@ -926,14 +1237,20 @@
   }
 
   // ---------------- POLLING ----------------
+  let openSid = null;
   function openStream(sid) {
+    // Stessa sessione gia' aperta: non svuotare i messaggi gia' mostrati.
+    if (sid && sid === openSid && pollTimer) return;
+    openSid = sid;
+    persistSession(sid);
     if (pollTimer) clearInterval(pollTimer);
     messagesInner.innerHTML = '';
     emptyState.style.display = '';
     seenTaskIds.clear();
     bubbles.clear();
     metroReset();
-    lastEventIndex = 0;
+    lastEventSeq = 0;
+    streamPrimed = false;
 
     pollTimer = setInterval(() => pollEvents(sid), 400);
     pollEvents(sid);
@@ -941,11 +1258,28 @@
 
   async function pollEvents(sid) {
     try {
-      const res = await fetch('/api/events?sessionId=' + encodeURIComponent(sid) + '&since=' + lastEventIndex);
+      const res = await fetch('/api/events?sessionId=' + encodeURIComponent(sid) + '&since=' + lastEventSeq);
       const data = await res.json();
+      if (!streamPrimed) {
+        streamPrimed = true;
+        // Primo poll: riproduci la storia di QUESTA sessione, cosi' dopo un
+        // ricaricamento i messaggi gia' scambiati restano visibili. I vecchi
+        // 'done' sono innocui: finishBubble aggiorna solo bolle esistenti e
+        // setBusy viene corretto da runningTaskId qui sotto.
+        if (data.runningTaskId) {
+          pendingTaskId = data.runningTaskId;
+          setBusy(true);
+        }
+      }
       const events = data.events || [];
       for (const ev of events) {
-        lastEventIndex++;
+        // seq e' monotono lato server: sopravvive al taglio del buffer (niente eventi persi).
+        if (typeof ev.seq === 'number') {
+          if (ev.seq <= lastEventSeq) continue;
+          lastEventSeq = ev.seq;
+        } else {
+          lastEventSeq++;
+        }
         handleEvent(ev.event, ev.data);
       }
     } catch (e) {
@@ -954,6 +1288,54 @@
   }
 
   // ---------------- HISTORY ----------------
+  // Stato utile nell'area centrale vuota (defetto 2): coda, ultime task, scorciatoie vere.
+  function renderEmptyStateStatus() {
+    const items = historyList.querySelectorAll('.history-item');
+    const totale = items.length;
+    const ultime = Array.from(items).slice(0, 3).map(el => {
+      const t = el.querySelector('.hi-task');
+      return t ? t.textContent.trim() : '';
+    }).filter(Boolean);
+    // Aggiorna solo i valori dei tre indicatori: non sovrascrivere la struttura
+    // (ind-task, ind-queue, ind-last) che deve restare sempre visibile nello stato vuoto.
+    const indTask = document.getElementById('indTask');
+    const indQueue = document.getElementById('indQueue');
+    const indLast = document.getElementById('indLast');
+    if (indTask) indTask.textContent = busy ? '1' : '0';
+    if (indQueue) indQueue.textContent = String(totale);
+    if (indLast) indLast.textContent = ultime.length ? ultime.join(' · ') : '—';
+  }
+
+  // ---------------- CENTRO VUOTO: elenco ultime task ----------------
+  function renderCenterTaskList(tasks) {
+    const container = $('taskList');
+    const big = $('emptyBig');
+    if (!container || !big) return;
+    const recent = (tasks || []).slice(0, 5);
+    if (!recent.length) {
+      container.innerHTML = '';
+      big.hidden = false;
+      return;
+    }
+    big.hidden = true;
+    container.innerHTML = recent.map(t => {
+      const status = String(t.status || 'unknown');
+      const done = status === 'completed';
+      const failed = status === 'failed';
+      const label = done ? 'Completata' : failed ? 'Non riuscita' : 'In corso';
+      return `
+        <div class="task-row" role="button" tabindex="0" aria-label="Riapri: ${esc(t.task || '')} (${label})" data-sid="${esc(String(t.sessionId || ''))}">
+          <div class="task-name" title="${esc(t.task || '')}">${esc(shortTaskName(t.task || ''))}</div>
+          <span class="task-status ${done ? 'done' : failed ? 'failed' : 'running'}">${esc(label)}</span>
+          <span class="task-time">—</span>
+        </div>`;
+    }).join('');
+    container.querySelectorAll('.task-row').forEach(row => {
+      row.addEventListener('click', () => { sessionId = row.dataset.sid; openStream(sessionId); renderHistory(); });
+      row.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.click(); } });
+    });
+  }
+
   async function renderHistory() {
     try {
       const res = await fetch('/api/tasks');
@@ -965,22 +1347,34 @@
         if (!groups.has(sid)) groups.set(sid, { label: t.task, count: 0 });
         groups.get(sid).count++;
       });
-      const list = [...groups.entries()].reverse();
+      // Deduplicate by title: sessioni diverse con lo stesso titolo erano mostrate due volte.
+      // Teniamo la piu recente (tasks e' gia' ordinato dal piu nuovo).
+      const deduped = new Map();
+      [...groups.entries()].reverse().forEach(([sid, g]) => {
+        const key = String(g.label || '').trim().toLowerCase();
+        if (!deduped.has(key)) deduped.set(key, { sid, label: g.label, count: g.count });
+      });
+      const list = [...deduped.entries()];
       if (!list.length) {
         historyList.innerHTML = '<div style="padding:10px 12px;font-size:12px;color:var(--fg-mute)">Nessuna conversazione.</div>';
+        renderCenterTaskList([]);
+        renderEmptyStateStatus();
         return;
       }
-      historyList.innerHTML = list.map(([sid, g]) => `
-        <div class="history-item ${sid===sessionId?'active':''}" data-sid="${sid}" tabindex="0" role="listitem" aria-label="Apri conversazione: ${g.label || 'senza titolo'} (${g.count} task)">
+      historyList.innerHTML = list.map(([_, g]) => `
+        <div class="history-item ${g.sid===sessionId?'active':''}" data-sid="${g.sid}" tabindex="0" role="listitem" aria-label="Apri conversazione: ${g.label || 'senza titolo'} (${g.count} task)">
           <div class="hi-task"></div>
           <div class="hi-meta">${g.count} task</div>
         </div>`).join('');
       historyList.querySelectorAll('.hi-task').forEach((el, i) => {
         el.textContent = list[i][1].label;
       });
+      renderCenterTaskList(tasks);
     } catch (e) {
       historyList.innerHTML = '<div style="padding:10px 12px;font-size:12px;color:var(--fg-mute)">Server offline.</div>';
+      renderCenterTaskList([]);
     }
+    renderEmptyStateStatus();
   }
 
   historyList.addEventListener('click', e => {
@@ -1015,12 +1409,38 @@
   });
 
   // ---------------- INVIO ----------------
+  function finishTask(taskId) {
+    if (pendingTaskId && taskId && taskId !== pendingTaskId) return;
+    pendingTaskId = null;
+    setBusy(false);
+    // Pipeline: si richiude quando il task finisce (mai elenco statico permanente)
+    document.documentElement.setAttribute('data-pipeline', 'collapsed');
+    try { localStorage.setItem('lia-pipeline-collapsed', '1'); } catch {}
+    taskInput.focus();
+  }
+
   function setBusy(b) {
     busy = b;
     sendBtn.disabled = b;
     sendBtn.innerHTML = b
       ? '<div class="spinner"></div>'
       : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"></line><polyline points="5 12 12 5 19 12"></polyline></svg>';
+  }
+
+  function showErrorBubble(message) {
+    emptyState.style.display = 'none';
+    const div = document.createElement('div');
+    div.className = 'msg msg--error msg--enter';
+    div.innerHTML = `
+      <div class="msg-error">
+        <div class="msg-error-head">
+          <span class="tag" style="background:var(--color-error-dim);color:var(--color-error)">Errore</span>
+          <span class="live-tag" data-state="errore">errore</span>
+        </div>
+        <div class="msg-error-body">${esc(message)}</div>
+      </div>`;
+    messagesInner.appendChild(div);
+    scrollMessagesBottom(true);
   }
 
   async function send() {
@@ -1031,6 +1451,9 @@
     stepReset();
     stepCycle();
     setBusy(true);
+    // Pipeline: si espande solo mentre c'è un task attivo
+    document.documentElement.setAttribute('data-pipeline', 'expanded');
+    try { localStorage.setItem('lia-pipeline-collapsed', '0'); } catch {}
     taskInput.value = '';
     autoGrow();
 
@@ -1038,6 +1461,8 @@
       sessionId = newSessionId();
       openStream(sessionId);
     }
+    sessionLocked = true;
+    persistSession(sessionId);
 
     metroScan();
 
@@ -1045,7 +1470,7 @@
       const res = await fetch('/api/task', {
         method:'POST',
         headers:{'Content-Type':'application/json'},
-        body: JSON.stringify({ task, sessionId })
+        body: JSON.stringify({ task, sessionId, attachedFiles: window.lastAttachedFiles || [], selectedFiles: window.lastSelectedFiles || [] })
       });
       const data = await res.json();
       if (!data.success) throw new Error(data.error || 'errore');
@@ -1053,6 +1478,10 @@
       pendingTaskId = data.taskId;
       renderHistory();
     } catch (err) {
+      const errMsg = err.message || 'Errore sconosciuto';
+      showErrorBubble(errMsg.includes('Failed to fetch') ? 'Server offline o irraggiungibile' :
+                        errMsg.includes('timeout') ? 'Timeout della richiesta' :
+                        errMsg);
       metroReset();
       stepReset();
       setBusy(false);
@@ -1074,9 +1503,25 @@
   function autoGrow(){ taskInput.style.height='auto'; taskInput.style.height=Math.min(taskInput.scrollHeight,160)+'px'; }
   taskInput.addEventListener('input', autoGrow);
 
+  // Example chips - click to fill input
+  const exampleChips = document.querySelectorAll('.example-chip');
+  exampleChips.forEach(chip => {
+    chip.addEventListener('click', () => {
+      const example = chip.dataset.example;
+      if (example) {
+        taskInput.value = example;
+        autoGrow();
+        taskInput.focus();
+        if (!busy) sendBtn.disabled = false;
+      }
+    });
+  });
+
   function startNewSession() {
     if (pollTimer) clearInterval(pollTimer);
+    openSid = null;
     sessionId = newSessionId();
+    sessionLocked = true;
     openStream(sessionId);
     statCtx.textContent = '0';
     harnessTaskCounts.clear();
@@ -1087,8 +1532,9 @@
   }
   function clearFilters() {
     emptyState.dataset.emptyType = 'first-run';
-    emptyState.querySelector('.big').textContent = 'Ciao Pietro';
-    emptyStateDesc.innerHTML = 'Premi <kbd>⌘K</kbd> o <kbd>F1</kbd> per la palette comandi,<br>poi descrivi il task: LIA sceglie l\'ambiente e streamma la risposta.<br>I follow-up ereditano il contesto.';
+    const big = document.getElementById('emptyBig') || emptyState.querySelector('.big');
+    if (big) big.textContent = 'Nessuna task recente. Avvia un nuovo task per cominciare.';
+    emptyStateDesc.innerHTML = '<div class="empty-status" id="emptyStatus" role="status" aria-live="polite"><span class="ind ind-task"><span class="ind-dot" aria-hidden="true"></span><span class="ind-txt">Task in corso</span> <span class="ind-val" id="indTask">—</span></span><span class="ind ind-queue"><span class="ind-dot" aria-hidden="true"></span><span class="ind-txt">Coda</span> <span class="ind-val" id="indQueue">0</span></span><span class="ind ind-last"><span class="ind-txt">Ultime 3</span> <span class="ind-val" id="indLast">—</span></span></div><div class="task-list" id="taskList" role="list" aria-label="Ultime task"></div><div class="empty-shortcuts" id="emptyShortcuts">Scorciatoie: <kbd>⌘K</kbd> comandi · <kbd>⌘N</kbd> nuova conversazione · <kbd>⏎</kbd> invia task</div>';
     emptyCtaBtn.textContent = 'Inizia un task';
     emptyCtaBtn.prepend(Object.assign(document.createElement('svg'), {width:16, height:16, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor', strokeWidth:'2.5', strokeLinecap:'round', strokeLinejoin:'round', ariaHidden:'true', innerHTML:'<line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 5 5 12"></polyline>'}));
     emptyClearFiltersBtn.hidden = true;
@@ -1118,11 +1564,19 @@
   // ---------------- INIT ----------------
   (async () => {
     await renderHistory();
+    // Se l'utente ha gia' inviato un task, l'avvio non deve cambiare sessione
+    // (era la corsa che cancellava i messaggi appena scritti).
+    if (sessionLocked && sessionId) return;
     try {
       const res = await fetch('/api/tasks');
       const data = await res.json();
       const tasks = data.tasks || [];
-      if (tasks.length) {
+      const stored = storedSession();
+      if (sessionLocked && sessionId) return;
+      if (stored) {
+        sessionId = stored;
+        openStream(sessionId);
+      } else if (tasks.length) {
         sessionId = tasks[0].sessionId || 'default';
         openStream(sessionId);
       } else {
@@ -1130,7 +1584,8 @@
         openStream(sessionId);
       }
     } catch(e) {
-      sessionId = newSessionId();
+      if (sessionLocked && sessionId) return;
+      sessionId = storedSession() || newSessionId();
       openStream(sessionId);
     }
   })();
@@ -1693,7 +2148,13 @@
       });
     });
   }
-  initSidebarToggle(); initEmptyIllustration(); initSparklines(); initKeyboardRipple();
+  initSidebarToggle(); initSparklines(); initKeyboardRipple();
+  // Carica subito la cronologia: prima restava vuota fino al primo invio.
+  renderHistory();
+  // Pipeline chiusa di default (head.js può averla lasciata espansa: forza il collasso)
+  document.documentElement.setAttribute('data-pipeline', 'collapsed');
+  try { localStorage.setItem('lia-pipeline-collapsed', '1'); } catch {}
+  renderEmptyStateStatus();
   }
 
   if (document.readyState === 'loading') {

@@ -201,6 +201,58 @@ describe('evaluateMcpForTask', () => {
     assert.strictEqual(result.scelti.length, 1);
     assert.strictEqual(result.scelti[0], 'high');
   });
+
+  test('restituisce campi parziale, tempo_ms e totale_server', async () => {
+    const servers = [
+      { name: 's1', type: 'local', enabled: true },
+      { name: 's2', type: 'local', enabled: true }
+    ];
+    writeRegistry(servers);
+
+    const mockListTools = async () => ({ server: 'x', tools: [], error: null });
+    const mockJudge = () => ({ utile: true, punteggio: 0.5, motivo: 'test' });
+
+    const result = await mcpSelect.evaluateMcpForTask('test', {
+      listServers: () => mockListMcpServers(servers),
+      listTools: mockListTools,
+      judge: mockJudge
+    });
+
+    assert.strictEqual(result.totale_server, 2);
+    assert.strictEqual(result.valutati, 2);
+    assert.strictEqual(result.parziale, false);
+    assert.ok(typeof result.tempo_ms === 'number');
+    assert.ok(result.tempo_ms >= 0);
+  });
+
+  test('server che fallisce viene marcato inutile senza bloccare gli altri', async () => {
+    const servers = [
+      { name: 'buono', type: 'local', enabled: true },
+      { name: 'cattivo', type: 'local', enabled: true }
+    ];
+    writeRegistry(servers);
+
+    const mockListTools = async (name) => {
+      if (name === 'cattivo') throw new Error('connessione rifiutata');
+      return { server: name, tools: [], error: null };
+    };
+    const mockJudge = () => ({ utile: true, punteggio: 0.5, motivo: 'test' });
+
+    const result = await mcpSelect.evaluateMcpForTask('test', {
+      listServers: () => mockListMcpServers(servers),
+      listTools: mockListTools,
+      judge: mockJudge
+    });
+
+    assert.strictEqual(result.valutati, 2);
+    const cattivo = result.valutazioni.find(v => v.server === 'cattivo');
+    const buono = result.valutazioni.find(v => v.server === 'buono');
+    assert.strictEqual(cattivo.utile, false);
+    assert.ok(cattivo.motivo.includes('connessione rifiutata'));
+    assert.strictEqual(buono.utile, true);
+    assert.ok(result.scelti.includes('buono'));
+    assert.ok(!result.scelti.includes('cattivo'));
+  });
 });
 
 describe('decision_graph integration', () => {
@@ -250,26 +302,27 @@ describe('decision_graph integration', () => {
     assert.ok(Array.isArray(result.mcp_valutazioni));
   });
 
-  test('ready_fast includes mcp_scelti', async () => {
+  test('pipeline unica: status ready e mcp_scelti presenti', async () => {
     const config = { configurable: { thread_id: 'test-thread-2' } };
-    const result = await decisionGraph.invoke({ prompt: 'fast task', threadId: 'test-thread-2' }, config);
+    const result = await decisionGraph.invoke({ prompt: 'implementa il codice della funzione di test', threadId: 'test-thread-2' }, config);
 
-    assert.strictEqual(result.status, 'ready_fast');
+    assert.strictEqual(result.status, 'ready');
     assert.ok(result.mcp_scelti);
   });
 
-  test('awaiting_approval includes mcp_scelti', async () => {
+  test('pipeline unica: nessun gate di approvazione, mcp_scelti presenti', async () => {
     const approvalGraph = createDecisionGraph({
-        routeStage0: makeMockRouteStage0({ path: 'deep', requiresApproval: true }),
+        routeStage0: makeMockRouteStage0({ path: 'unico', requiresApproval: false }),
         evaluateMcp: mockEvaluateMcp,
         amministratore: mockAmministratore,
         decisionsLogPath: tempLogPath
     });
 
     const config = { configurable: { thread_id: 'test-thread-3' } };
-    const result = await approvalGraph.invoke({ prompt: 'deep task', threadId: 'test-thread-3' }, config);
+    const result = await approvalGraph.invoke({ prompt: 'implementa il codice della funzione di test 2', threadId: 'test-thread-3' }, config);
 
-    assert.strictEqual(result.status, 'awaiting_approval');
+    assert.strictEqual(result.status, 'ready');
+    assert.ok(!result.__interrupt__);
     assert.ok(result.mcp_scelti);
   });
 

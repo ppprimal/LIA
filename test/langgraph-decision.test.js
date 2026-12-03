@@ -15,8 +15,8 @@ function makeMockRouteStage0(overrides = {}) {
         grafo: { archi_per_relazione: {}, esiti_vicini: {} },
         eventi_top: [],
         requiresApproval: overrides.requiresApproval ?? false,
-        path: overrides.path ?? 'fast',
-        motivi: overrides.motivi || ['hit-rate >= 0.7 con N >= 8']
+        path: overrides.path ?? 'unico',
+        motivi: overrides.motivi || ['hit-rate 0.80 con N=10']
     });
 }
 
@@ -48,6 +48,7 @@ describe('LangGraph Decision Graph', () => {
         graph = createDecisionGraph({
             routeStage0: makeMockRouteStage0(),
             amministratore: makeMockAmministratore(),
+            evaluateMcp: async () => ({ utile: false, punteggio: 0, motivo: 'mock test' }),
             decisionsLogPath: tempLogPath
         });
     });
@@ -59,23 +60,24 @@ describe('LangGraph Decision Graph', () => {
         } catch {}
     });
 
-    test('high probability -> ready_fast without interrupt', async () => {
+    test('pipeline unica: alta probabilita -> ready senza interrupt', async () => {
         const result = await graph.invoke(
             { prompt: 'test task with high confidence', threadId: 'test_1' },
             { configurable: { thread_id: 'test_1' } }
         );
 
-        assert.strictEqual(result.status, 'ready_fast');
+        assert.strictEqual(result.status, 'ready');
         assert.strictEqual(result.execution, 'POST /api/task');
         assert.ok(result.decision);
-        assert.strictEqual(result.decision.path, 'fast');
+        assert.strictEqual(result.decision.path, 'unico');
         assert.ok(!result.__interrupt__);
     });
 
-    test('low probability -> awaiting_approval with interrupt', async () => {
+    test('pipeline unica: bassa probabilita -> ready senza gate di approvazione', async () => {
         const lowProbGraph = createDecisionGraph({
-            routeStage0: makeMockRouteStage0({ probabilita: 0.3, path: 'deep', requiresApproval: true, n: 10, motivi: ['hit-rate 0.30 < 0.7'] }),
+            routeStage0: makeMockRouteStage0({ probabilita: 0.3, path: 'unico', requiresApproval: false, n: 10, motivi: ['hit-rate 0.30 con N=10'] }),
             amministratore: makeMockAmministratore(),
+            evaluateMcp: async () => ({ utile: false, punteggio: 0, motivo: 'mock test' }),
             decisionsLogPath: tempLogPath
         });
 
@@ -84,55 +86,16 @@ describe('LangGraph Decision Graph', () => {
             { configurable: { thread_id: 'test_2' } }
         );
 
-        assert.ok(result.__interrupt__ && result.__interrupt__.length > 0);
-        const interruptData = result.__interrupt__[0].value;
-        assert.strictEqual(interruptData.decision.path, 'deep');
-        assert.strictEqual(interruptData.decision.requiresApproval, true);
-    });
-
-    test('resume with approved=true -> ready_deep', async () => {
-        const lowProbGraph = createDecisionGraph({
-            routeStage0: makeMockRouteStage0({ probabilita: 0.3, path: 'deep', requiresApproval: true, n: 10, motivi: ['hit-rate 0.30 < 0.7'] }),
-            amministratore: makeMockAmministratore(),
-            decisionsLogPath: tempLogPath
-        });
-
-        const threadId = 'test_3';
-        const config = { configurable: { thread_id: threadId } };
-
-        await lowProbGraph.invoke({ prompt: 'test task for approval', threadId }, config);
-        const { Command } = require('@langchain/langgraph');
-        const result = await lowProbGraph.invoke(new Command({ resume: true }), config);
-
-        assert.strictEqual(result.status, 'ready_deep');
-        assert.strictEqual(result.approved, true);
-        assert.strictEqual(result.execution, 'POST /api/task');
+        assert.strictEqual(result.status, 'ready');
+        assert.ok(!result.__interrupt__);
         assert.ok(result.decision);
     });
 
-    test('resume with approved=false -> rejected', async () => {
-        const lowProbGraph = createDecisionGraph({
-            routeStage0: makeMockRouteStage0({ probabilita: 0.3, path: 'deep', requiresApproval: true, n: 10, motivi: ['hit-rate 0.30 < 0.7'] }),
-            amministratore: makeMockAmministratore(),
-            decisionsLogPath: tempLogPath
-        });
-
-        const threadId = 'test_4';
-        const config = { configurable: { thread_id: threadId } };
-
-        await lowProbGraph.invoke({ prompt: 'test task for rejection', threadId }, config);
-        const { Command } = require('@langchain/langgraph');
-        const result = await lowProbGraph.invoke(new Command({ resume: false }), config);
-
-        assert.strictEqual(result.status, 'rejected');
-        assert.strictEqual(result.approved, false);
-        assert.ok(result.decision);
-    });
-
-    test('null probability (N < 8) -> awaiting_approval', async () => {
+    test('pipeline unica: probabilita null (N < 8) -> ready senza gate', async () => {
         const nullProbGraph = createDecisionGraph({
-            routeStage0: makeMockRouteStage0({ probabilita: null, path: 'deep', requiresApproval: true, n: 3, motivi: ['N < 8, probabilita incerta', 'campione N=3 < 8'] }),
+            routeStage0: makeMockRouteStage0({ probabilita: null, path: 'unico', requiresApproval: false, n: 3, motivi: ['probabilita non stimabile (campione insufficiente)'] }),
             amministratore: makeMockAmministratore(),
+            evaluateMcp: async () => ({ utile: false, punteggio: 0, motivo: 'mock test' }),
             decisionsLogPath: tempLogPath
         });
 
@@ -141,65 +104,9 @@ describe('LangGraph Decision Graph', () => {
             { configurable: { thread_id: 'test_5' } }
         );
 
-        assert.ok(result.__interrupt__ && result.__interrupt__.length > 0);
-        const interruptData = result.__interrupt__[0].value;
-        assert.strictEqual(interruptData.decision.probabilita, null);
-        assert.strictEqual(interruptData.decision.requiresApproval, true);
+        assert.strictEqual(result.status, 'ready');
+        assert.ok(!result.__interrupt__);
+        assert.strictEqual(result.decision.probabilita, null);
     });
 
-    test('decision log written on approval', async () => {
-        const logPath = createTempLogPath();
-        const beforeLines = 0;
-
-        const lowProbGraph = createDecisionGraph({
-            routeStage0: makeMockRouteStage0({ probabilita: 0.3, path: 'deep', requiresApproval: true, n: 10, motivi: ['hit-rate 0.30 < 0.7'] }),
-            amministratore: makeMockAmministratore(),
-            decisionsLogPath: logPath
-        });
-
-        const threadId = 'test_log_1';
-        const config = { configurable: { thread_id: threadId } };
-        await lowProbGraph.invoke({ prompt: 'test logging', threadId }, config);
-        const { Command } = require('@langchain/langgraph');
-        await lowProbGraph.invoke(new Command({ resume: true }), config);
-
-        const afterLines = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).length : 0;
-        assert.ok(afterLines > beforeLines, 'Decision log should have new entry');
-
-        const lastLine = fs.readFileSync(logPath, 'utf8').trim().split('\n').pop();
-        const entry = JSON.parse(lastLine);
-        assert.strictEqual(entry.threadId, threadId);
-        assert.strictEqual(entry.status, 'ready_deep');
-        assert.strictEqual(entry.approved, true);
-
-        try { fs.unlinkSync(logPath); fs.rmdirSync(path.dirname(logPath)); } catch {}
-    });
-
-    test('decision log written on rejection', async () => {
-        const logPath = createTempLogPath();
-        const beforeLines = 0;
-
-        const lowProbGraph = createDecisionGraph({
-            routeStage0: makeMockRouteStage0({ probabilita: 0.3, path: 'deep', requiresApproval: true, n: 10, motivi: ['hit-rate 0.30 < 0.7'] }),
-            amministratore: makeMockAmministratore(),
-            decisionsLogPath: logPath
-        });
-
-        const threadId = 'test_log_2';
-        const config = { configurable: { thread_id: threadId } };
-        await lowProbGraph.invoke({ prompt: 'test logging rejection', threadId }, config);
-        const { Command } = require('@langchain/langgraph');
-        await lowProbGraph.invoke(new Command({ resume: false }), config);
-
-        const afterLines = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8').trim().split('\n').filter(Boolean).length : 0;
-        assert.ok(afterLines > beforeLines, 'Decision log should have new entry');
-
-        const lastLine = fs.readFileSync(logPath, 'utf8').trim().split('\n').pop();
-        const entry = JSON.parse(lastLine);
-        assert.strictEqual(entry.threadId, threadId);
-        assert.strictEqual(entry.status, 'rejected');
-        assert.strictEqual(entry.approved, false);
-
-        try { fs.unlinkSync(logPath); fs.rmdirSync(path.dirname(logPath)); } catch {}
-    });
 });

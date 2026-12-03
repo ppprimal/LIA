@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="LIA Mobile">
+<meta name="theme-color" content="#10b981" media="(prefers-color-scheme: dark)">
+<title>LIA Mobile</title>
+<link rel="manifest" href="/mobile/manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="/mobile/icon-192.png">
+<link rel="icon" type="image/png" sizes="512x512" href="/mobile/icon-512.png">
+<link rel="apple-touch-icon" href="/mobile/icon-512.png">
+<link rel="stylesheet" href="/mobile/app.css?v=3">
+</head>
+<body>
+  <div class="app">
+    <!-- Sidebar (drawer) -->
+    <aside class="sidebar" id="sidebar" hidden>
+      <div class="sidebar-inner">
+        <header class="sidebar-head">
+          <span class="brand">LIA</span>
+          <span class="sub">Agent Orchestrator</span>
+        </header>
+        <nav class="sidebar-nav">
+          <button class="navitem active" id="navHome" type="button">Conversazione</button>
+          <button class="navitem" id="navHistory" type="button">Cronologia</button>
+          <button class="navitem" id="navSettings" type="button">Impostazioni</button>
+          <button class="navitem" id="navInfo" type="button">Info</button>
+        </nav>
+        <div class="sidebar-foot">
+          <button class="btnlink" id="navClose" type="button">Chiudi menu</button>
+        </div>
+      </div>
+    </aside>
+    <div class="sidebar-overlay" id="sidebarOverlay" hidden></div>
+
+    <!-- Header -->
+    <header class="bar" id="bar">
+      <button class="iconbtn" id="btnMenu" type="button" title="Apri menu">Menu</button>
+      <div class="brand">
+        <span class="dot" id="statusDot"></span>
+        <span class="name">LIA Mobile</span>
+      </div>
+      <button class="iconbtn" id="btnPalette" type="button" title="Comandi rapidi (Cmd+K)">K</button>
+    </header>
+
+    <!-- Composer -->
+    <div class="composer">
+      <textarea id="inputTask" placeholder="Scrivi un task per LIA..." rows="1"></textarea>
+      <button class="btn primary" id="btnSend" type="button">Invia</button>
+    </div>
+
+    <!-- Pannello principale -->
+    <section class="panel main" id="panelMain">
+      <div class="risposta" id="risposta">
+        <div class="empty">Nessuna risposta ancora.</div>
+      </div>
+      <div class="events">
+        <div class="events-label">Eventi</div>
+        <div class="events-list" id="eventsList"></div>
+      </div>
+      <div class="bottom">
+        <button class="btn ghost" id="btnClear" type="button">Svuota eventi</button>
+        <span class="pill" id="pillConn">disconnesso</span>
+      </div>
+    </section>
+
+    <!-- Pannello impostazioni -->
+    <section class="panel settings" id="panelSettings">
+      <h2>Impostazioni</h2>
+      <label>Indirizzo PC (base URL)</label>
+      <input type="text" id="inputBaseUrl" placeholder="http://127.0.0.1:5001 o IP Tailscale del PC">
+      <label class="small">Session ID</label>
+      <input type="text" id="inputSessionId" placeholder="sessione-telefono">
+      <div class="row">
+        <button class="btn secondary" id="btnSaveSettings" type="button">Salva</button>
+        <button class="btn secondary" id="btnCloseSettings" type="button">Chiudi</button>
+      </div>
+      <div class="notice" id="noticeSecurity"></div>
+    </section>
+  </div>
+
+  <template id="tplEvent">
+    <div class="ev" data-event="">
+      <span class="chip"></span>
+      <span class="time"></span>
+      <span class="txt"></span>
+    </div>
+  </template>
+
+  <!-- Command palette (Cmd+K) -->
+  <div class="palette" id="palette" hidden>
+    <div class="palette-inner">
+      <div class="palette-head">
+        <input type="text" id="paletteInput" placeholder="Comandi rapidi..." autocomplete="off" spellcheck="false">
+        <span class="palette-hint">Cmd+K</span>
+      </div>
+      <div class="palette-list" id="paletteList"></div>
+    </div>
+  </div>
+  <div class="palette-backdrop" id="paletteBackdrop" hidden></div>
+
+  <!-- Toast -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/mobile/app.js?v=3" defer></script>
+</body>
+</html>

@@ -7,7 +7,7 @@ from store_sessions import embed
 import chromadb
 
 ROOT = "/Volumes/OMEGA_rw/LIA_NOTTE_2026-11-18"
-g = json.load(open(f"{ROOT}/VAULT/grafo.json"))
+g = json.load(open("/Users/apple/Desktop/LIA/database_vault/vault_grafo/grafo.json"))
 nodes = {n["id"]: n for n in g["nodes"]}
 adj = {}
 for e in g["edges"]:
@@ -49,7 +49,7 @@ archi_loop = hop("parola:loop", depth=2)
 esiti_loop = {e["target"] for e in archi_loop if e["relation"] == "esito"}
 check("Concetto loop -> sessioni/esiti (2 hop)", len(archi_loop) >= 5,
       f"{len(archi_loop)} archi entro 2 hop, esiti toccati {sorted(esiti_loop)}")
-# 3. Direttive utente su CORA (semantico, campo=direttive)
+# 3. Direttive utente (semantico, campo=direttive)
 d = sem("orchestratore autonomo loop sessioni memoria", campo="direttive")
 check("Direttive storiche recuperabili (semantico)", len(d) >= 3, f"{len(d)} documenti")
 # 4. Anti-obiettivi / errori da evitare (semantico)

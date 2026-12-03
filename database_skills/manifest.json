@@ -5,13 +5,11 @@
   "per_harness": {
     "claude": 3,
     "agents": 55,
-    "muse": 104,
     "opencode": 108,
     "hermes": 72,
     "antigravity": 1460,
     "cursor": 1,
-    "cursor-builtin": 28,
-    "helicon": 104
+    "cursor-builtin": 28
   },
   "errors": 0,
   "dims": 768,

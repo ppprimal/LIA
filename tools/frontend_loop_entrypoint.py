@@ -11,6 +11,7 @@ Changes:
 4. Reports to /Users/apple/Desktop/LIA/.handoffs/frontend-loop-report.md
 """
 import os
+import re
 import sys
 import subprocess
 import time
@@ -69,11 +70,13 @@ def launch_continuous_loop() -> int:
     script_path = Path(__file__).resolve().parent / "frontend_loop_v5.py"
     cmd = ["nohup", v5.VENV_PYTHON, str(script_path), "--max-cycles", "0"]
     
+    # Log del loop su file: con DEVNULL un'uscita anticipata non lasciava tracce.
+    loop_log = open(v5.LOG_DIR / "frontend_loop_stdout.log", "ab")
     proc = subprocess.Popen(
         cmd,
         cwd=v5.BASE,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=loop_log,
+        stderr=subprocess.STDOUT,
         stdin=subprocess.DEVNULL,
         start_new_session=True
     )
@@ -102,7 +105,11 @@ def wait_for_one_valid_cycle(timeout_seconds: int = 600) -> dict:
             continue
         
         latest_log = cycle_logs[-1]
-        cycle_num = int(latest_log.stem.split("_")[1])
+        cycle_match = re.search(r"cycle_(\d+)\.json", latest_log.name)
+        if not cycle_match:
+            time.sleep(5)
+            continue
+        cycle_num = int(cycle_match.group(1))
         
         if cycle_num in seen_cycles:
             time.sleep(5)

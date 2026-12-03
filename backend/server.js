@@ -5,10 +5,27 @@ const os = require('os');
 const { spawn, spawnSync } = require('child_process');
 const cors = require('cors');
 const helmet = require('helmet');
+const multer = require('multer');
 const { once } = require('events');
+const crypto = require('crypto');
 const { loadRegistry, comandoWorker } = require('./harness/runner');
-const { aggiornaEsitoModello } = require('./amministratore/amministratore');
+const { aggiornaEsitoModello, decidiAmministratore } = require('./amministratore/amministratore');
 const { executeCodeMode } = require('./mcp_code_mode');
+const { isActionTask, extractRequestedOutputPaths, buildAcceptanceCriteria, verifyRequestedOutputs, deriveTaskStatus } = require('./task_verification');
+const { buildTaskPacket, formatTaskPacketForPrompt } = require('./task_packet');
+const { buildDirectivePrompt } = require('./langchain_components');
+const {
+  newBreakerState,
+  breakerAllow,
+  breakerRecordSuccess,
+  breakerRecordFailure,
+  breakerOpenError,
+  isRateLimitSignal: isNvidiaRateLimitSignal,
+} = require('./circuit_breaker');
+const { createVerificationGraph } = require('./langgraph/verification_graph');
+const verificationGraph = createVerificationGraph();
+const TASK_REPO_ROOT = path.join(__dirname, '..');
+const { shouldSkipProbe, recordProbeOutcome } = require('./amministratore/probe_dedup');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -19,6 +36,36 @@ app.use(cors({ origin: ['http://localhost:5000', 'http://127.0.0.1:5000'] })); /
 app.use(express.json());
 
 // ---------------------------------------------------------------------------
+// Auth token (LIA_AUTH_TOKEN) — richiesto su /api/* da IP diversi da 127.0.0.1
+// Variabile d'ambiente LIA_AUTH_TOKEN, oppure file ~/.lia/auth_token
+// ---------------------------------------------------------------------------
+function loadLiaAuthToken() {
+  if (process.env.LIA_AUTH_TOKEN && process.env.LIA_AUTH_TOKEN.trim()) return process.env.LIA_AUTH_TOKEN.trim();
+  try {
+    const tf = path.join(os.homedir(), '.lia', 'auth_token');
+    if (fs.existsSync(tf)) return fs.readFileSync(tf, 'utf8').trim();
+  } catch {}
+  return null;
+}
+const LIA_AUTH_TOKEN = loadLiaAuthToken();
+function isLocalIp(ip) {
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1' || (ip && ip.startsWith('127.'));
+}
+app.use('/api', (req, res, next) => {
+  if (isLocalIp(req.ip)) return next();
+  if (!LIA_AUTH_TOKEN) {
+    console.warn('[auth] LIA_AUTH_TOKEN non configurato: accesso remoto bloccato di default');
+    return res.status(401).json({ error: 'autenticazione richiesta (token non configurato sul server)' });
+  }
+  const auth = req.headers.authorization || '';
+  const m = auth.match(/^Bearer\s+(.+)$/i);
+  if (!m || m[1] !== LIA_AUTH_TOKEN) {
+    return res.status(401).json({ error: 'token di accesso mancante o non valido' });
+  }
+  next();
+});
+
+// ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
 const NVIDIA_BASE = 'https://integrate.api.nvidia.com/v1';
@@ -26,15 +73,37 @@ const NVIDIA_KEY = (() => {
   try { return fs.readFileSync(path.join(os.homedir(), '.config/opencode/.nvidia_api_key'), 'utf8').trim(); }
   catch { return process.env.NVIDIA_API_KEY || ''; }
 })();
-const NEMOTRON_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+const NEMOTRON_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 const ROUTER_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b'; // router e sintesi: modello piu capace, decide meglio
 const DEEPSEEK_MODEL = 'deepseek-ai/deepseek-v4.1-flash';
 const OPENCODE_MODEL = 'opencode/hy4-flash-free';   // modello rapido per il CLI OpenCode
-const OPENCODE_ZEN_MODELS = ['opencode/beam-free', 'opencode/flint-40b-free', 'opencode/tidepool-alpha-free', 'opencode/iceman-free', 'opencode/nemotron-3.5-lightning-free', 'opencode/hy4-flash-free', 'opencode/big-pickle', 'opencode/deepseek-v4.1-flash-free', 'opencode/mimo-v2.6-flash-free', 'opencode/nemotron-3.5-super-vl-free'];
-const OPENCODE_FIRST_OUTPUT_TIMEOUT_MS = 120000;  // 120s: modelli Zen impiegano ~44s per primo output (testato). Se nessun output, prova il modello successivo
-const NVIDIA_RESPONSE_TIMEOUT_MS = 150000;          // watchdog attesa risposta NVIDIA (150s), riarmato a ogni chunk in streaming
+const OPENCODE_ZEN_MODELS = ['opencode/beam-free', 'opencode/flint-40b-free', 'opencode/tidepool-alpha-free', 'opencode/iceman-free', 'opencode/hy4-flash-free', 'opencode/big-pickle', 'opencode/deepseek-v4.1-flash-free', 'opencode/mimo-v2.6-flash-free', 'opencode/nemotron-3.5-super-vl-free'];
+// Worker OpenCode usa SOLO modelli nvidia/* verificati con `opencode models` (no Zen/free di terze parti)
+const OPENCODE_NVIDIA_MODELS = ['nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b', 'opencode/flint-40b-free'];
+
+// Timeout difensivo per le fasi di orchestrazione: evita che stage0/amministratore
+// blocchino per sempre la coda del task.
+function withTimeout(promise, ms, label) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(label + ': timeout ' + Math.round(ms / 1000) + 's')), ms);
+    Promise.resolve(promise).then(
+      v => { clearTimeout(t); resolve(v); },
+      e => { clearTimeout(t); reject(e); }
+    );
+  });
+}
+const OPENCODE_FIRST_OUTPUT_TIMEOUT_MS = 120000;  // 120s: OpenCode con prefisso di contesto ampio supera regolarmente i 30s prima del primo output (API NVIDIA diretta misurata ~1s); a 30s ogni modello veniva ucciso e la catena cadeva su fallback senza shell
+const NVIDIA_RESPONSE_TIMEOUT_MS = 25000;           // watchdog attesa risposta NVIDIA (25s), riarmato a ogni chunk in streaming
 const NVIDIA_RETRY_BASE_MS = 1000;                 // backoff minimo prima del secondo tentativo
 const NVIDIA_RETRY_JITTER_MS = 1000;               // jitter 0-1000ms => ritardo totale 1-2s
+const NVIDIA_CB_WINDOW_MS = 5 * 60 * 1000;         // finestra conteggio fallimenti rate-limit: 5 minuti
+const NVIDIA_CB_THRESHOLD = 3;                     // soglia apertura circuito
+const NVIDIA_CB_COOLDOWN_MS = 60 * 1000;           // circuito aperto 60s, poi half-open (una prova)
+const nvidiaBreaker = newBreakerState({
+  windowMs: NVIDIA_CB_WINDOW_MS,
+  failureThreshold: NVIDIA_CB_THRESHOLD,
+  cooldownMs: NVIDIA_CB_COOLDOWN_MS,
+});
 const STALL_CONTINUE_PREFIX = 'Turno precedente interrotto per timeout o stallo. Continua dal punto in cui eri arrivato, non ripetere il lavoro gia completato su disco. Task originale: ';
 const NODE24_BIN = path.join(os.homedir(), '.nvm/versions/node/v24.22.3/bin');
 const DSH_BIN = process.env.DSH_BIN || (fs.existsSync(path.join(NODE24_BIN,'dsh')) ? path.join(NODE24_BIN,'dsh') : 'dsh');
@@ -46,6 +115,33 @@ const SPAWN_IDLE_TIMEOUT_MS = 600000;              // 10 min di silenzio su stdo
 const CONTEXT_LIMIT = 200000;
 const COMPACT_KEEP = 6;
 const SUMMARY_MAX_TOKENS = 2000;
+
+// ---------------------------------------------------------------------------
+// Policy MCP GitHub via Code Mode (rate limit ~30 richieste/minuto)
+// ---------------------------------------------------------------------------
+const GITHUB_RATE_LIMIT_PER_MIN = 30;               // soglia tollerata dall'MCP GitHub
+const GITHUB_CODE_MODE_BATCH_MAX = 30;              // max richieste GitHub composte in un unico script Code Mode
+const GITHUB_RATE_LIMIT_RETRY_MAX = 3;              // tentativi totali dopo un rate limit
+const GITHUB_RATE_LIMIT_SLEEP_MS = 60000;           // sleep reale tra un tentativo e l'altro (60s)
+
+const GITHUB_RATE_LIMIT_POLICY_IT =
+  'POLICY RATE LIMIT MCP GITHUB (Code Mode): l\'MCP GitHub tollera circa 30 richieste al minuto. ' +
+  'Componi le chiamate GitHub in batch (fino a ~30 richieste per script quando servono), perché ' +
+  'il tempo materiale di esecuzione supera il minuto e rientra nel limite. Se una chiamata restituisce ' +
+  'rate limit (HTTP 429 o messaggio equivalente), NON fallire la task: attendi 60 secondi (sleep reale) ' +
+  'e riprova, fino a 3 tentativi. Due worker contemporanei in rate limit dormono entrambi e riprovano, ' +
+  'senza dichiarare GitHub assente.';
+
+function isGitHubRateLimitSignal(status, message) {
+  const s = Number(status);
+  if (Number.isFinite(s) && s === 429) return true;
+  const msg = String(message == null ? '' : message).toLowerCase();
+  return /rate\s*[-_]?limit|429|too many|quota (esaurita|superata)|limite (di |delle )?richieste/.test(msg);
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, Math.max(0, Number(ms) || 0)));
+}
 const MAX_TREE_DEPTH = 3;
 const MAX_SUBTASKS = 3;
 const ROUTER_WORKDIR = path.join(os.homedir(), '.lia', 'router-workspace');
@@ -70,15 +166,262 @@ const DB_STATUS_TIMEOUT_MS = parseInt(process.env.DB_STATUS_TIMEOUT_MS || '30000
 
 const SEARCH_CACHE_TTL_MS = 300000;
 const SEARCH_CACHE_MAX = 100;
-const NO_RESTART_GUARD = 'DIVIETO ASSOLUTO: NON riavviare, NON uccidere, NON fermare il server LIA (node backend/server.js, porta 5000), NON usare kill/pkill/killall/launchctl/pm2 restart su di esso. Il server e infrastruttura che ti ospita: se lo fermi perdi il tuo stesso risultato.';
+const GRAPHIFY_BIN = process.env.GRAPHIFY_BIN || '/Users/apple/.local/bin/graphify';
+const GRAPHIFY_ROOT = process.env.LIA_GRAPHIFY_ROOT || '/Users/apple/Desktop/LIA';
+const GRAPHIFY_GRAPH = path.join(GRAPHIFY_ROOT, 'graphify-out', 'graph.json');
+const GRAPHIFY_INGEST = path.join(GRAPHIFY_ROOT, 'database_vault', 'ingest_graphify.py');
+const GRAPHIFY_PY = path.join(GRAPHIFY_ROOT, '.venv', 'bin', 'python');
+const GRAPHIFY_TIMEOUT_MS = parseInt(process.env.LIA_GRAPHIFY_TIMEOUT_MS || '900000', 10);
+const GRAPHIFY_PRE_TASK_TIMEOUT_MS = parseInt(process.env.LIA_GRAPHIFY_PRE_TASK_TIMEOUT_MS || '30000', 10);
+const GRAPHIFY_HASH_MANIFEST = path.join(GRAPHIFY_ROOT, 'graphify-out', '.graphify_file_hashes.json');
+let graphifyUpdateInFlight = null;
 
-// Session handoff (scrittura automatica a task completato)
+// Coda globale task (pattern p-queue, sindresorhus/p-queue: concurrency limit FIFO).
+// Massimo LIA_MAX_CONCURRENT_TASKS task attivi insieme (default 2): oltre quel
+// numero i task aspettano in coda invece di partire tutti insieme e saturare
+// le API NVIDIA/Zen. Configurabile via env LIA_MAX_CONCURRENT_TASKS.
+const LIA_MAX_CONCURRENT_TASKS = Math.max(1, parseInt(process.env.LIA_MAX_CONCURRENT_TASKS || '2', 10) || 2);
+// Coda con priorita (backend/task_queue.js): alta prima, bassa in fondo,
+// a parita ordine cronologico. Il limite di contemporaneita resta invariato.
+const { createTaskQueue, normalizzaPriorita } = require('./task_queue');
+const liaQueue = createTaskQueue(LIA_MAX_CONCURRENT_TASKS);
+function acquireTaskSlot(taskId, sid, emit, priorita) {
+  const statoPrima = liaQueue.status();
+  const promessa = liaQueue.acquire(taskId, priorita);
+  const statoDopo = liaQueue.status();
+  if (statoDopo.waiting > statoPrima.waiting || (statoPrima.active >= LIA_MAX_CONCURRENT_TASKS)) {
+    try {
+      const posizione = statoDopo.attesa.findIndex(w => w.taskId === taskId) + 1;
+      if (posizione > 0) emit('status', { taskId, text: 'coda LIA: task in attesa con priorita ' + normalizzaPriorita(priorita) + ' (attivi ' + statoDopo.active + '/' + LIA_MAX_CONCURRENT_TASKS + ', posizione ' + posizione + '). Parte appena si libera un posto, rispettando le priorita.' });
+    } catch {}
+  }
+  return promessa;
+}
+function liaQueueStatus() {
+  const st = liaQueue.status();
+  return { maxConcurrent: st.maxConcurrent, active: st.active, waiting: st.waiting, attesa: st.attesa };
+}
+
+function runCaptured(command, args, timeoutMs, cwd) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(command, args, { cwd: cwd || GRAPHIFY_ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PYTHONUNBUFFERED: '1' } });
+    } catch (e) {
+      return resolve({ code: null, out: '', err: String((e && e.message) || e) });
+    }
+    let out = '', err = '', settled = false;
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch {}
+      if (!settled) { settled = true; resolve({ code: null, out, err: err + ' timeout ' + timeoutMs + 'ms' }); }
+    }, timeoutMs);
+    child.stdout.on('data', d => { out = (out + d.toString()).slice(-12000); });
+    child.stderr.on('data', d => { err = (err + d.toString()).slice(-12000); });
+    child.on('error', e => { if (!settled) { settled = true; clearTimeout(timer); resolve({ code: null, out, err: err + String((e && e.message) || e) }); } });
+    child.on('close', code => { if (!settled) { settled = true; clearTimeout(timer); resolve({ code, out, err }); } });
+  });
+}
+
+function graphifyStats() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(GRAPHIFY_GRAPH, 'utf8'));
+    const nodes = Array.isArray(raw.nodes) ? raw.nodes.length : 0;
+    const edges = Array.isArray(raw.links) ? raw.links.length : (Array.isArray(raw.edges) ? raw.edges.length : 0);
+    return { nodes, edges, updatedAt: fs.statSync(GRAPHIFY_GRAPH).mtime.toISOString() };
+  } catch (e) {
+    return { nodes: 0, edges: 0, updatedAt: null, error: String((e && e.message) || e) };
+  }
+}
+
+// File sorvegliati per il guard incrementale SHA-256: se nessun file sorvegliato
+// e' cambiato dall'ultimo aggiornamento riuscito, il grafo e' gia' corrente e
+// si salta l'estrazione completa di graphify.
+function graphifyWatchFiles() {
+  const files = [];
+  const walk = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      const rel = path.relative(GRAPHIFY_ROOT, full);
+      if (rel.startsWith('node_modules/') || rel.startsWith('graphify-out/') || rel.startsWith('database_vault/chroma/') || rel.startsWith('.venv/') || rel.startsWith('.git/')) continue;
+      if (e.isDirectory()) walk(full);
+      else if (/\.(js|py|json)$/.test(e.name)) files.push(full);
+    }
+  };
+  walk(GRAPHIFY_ROOT);
+  return files;
+}
+
+function sha256File(file) {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+  catch { return null; }
+}
+
+function graphifyFileHashes() {
+  const hashes = {};
+  for (const f of graphifyWatchFiles()) hashes[f] = sha256File(f);
+  return hashes;
+}
+
+function readHashManifest() {
+  try { return JSON.parse(fs.readFileSync(GRAPHIFY_HASH_MANIFEST, 'utf8')); } catch { return null; }
+}
+
+function writeHashManifest(hashes) {
+  try { fs.writeFileSync(GRAPHIFY_HASH_MANIFEST, JSON.stringify({ updatedAt: new Date().toISOString(), files: hashes }, null, 2)); } catch {}
+}
+
+// Step pre-task Graphify: NON blocca l'avvio del worker.
+// L'aggiornamento parte in background con tetto 30s e solo se sono cambiati file
+// sorvegliati (guard incrementale SHA-256). Stage 0 legge il grafo esistente.
+// LIA_GRAPHIFY_PRE_TASK=0 resta l'interruttore di emergenza che salta tutto.
+async function ensureGraphifyUpdated(emit, taskId) {
+  if (process.env.LIA_GRAPHIFY_PRE_TASK === '0') return { ok: false, skipped: true, reason: 'disabilitato da LIA_GRAPHIFY_PRE_TASK=0' };
+  if (graphifyUpdateInFlight) {
+    emit && emit('status', { taskId, text: 'graphify: aggiornamento pre-task gia in corso, proseguo con il grafo esistente' });
+    return { ok: true, background: true, skipped: 'aggiornamento gia in corso', before: graphifyStats() };
+  }
+  const before = graphifyStats();
+  const manifest = readHashManifest();
+  const current = graphifyFileHashes();
+  let changed = true;
+  if (manifest && manifest.files && typeof manifest.files === 'object') {
+    changed = false;
+    for (const [f, h] of Object.entries(current)) {
+      if (manifest.files[f] !== h) { changed = true; break; }
+    }
+    if (!changed) {
+      for (const f of Object.keys(manifest.files)) {
+        if (!current[f]) { changed = true; break; }
+      }
+    }
+  }
+  if (!changed) {
+    emit && emit('status', { taskId, text: 'graphify: nessun file cambiato, grafo gia aggiornato (incrementale SHA-256)' });
+    return { ok: true, skipped: 'grafo gia aggiornato (incrementale)', before };
+  }
+  // Aggiornamento in background: il worker e Stage 0 partono subito con il grafo esistente
+  graphifyUpdateInFlight = (async () => {
+    const emitStatus = (text) => { try { emit && emit('status', { taskId, text }); } catch {} };
+    const emitWarning = (message) => { try { emit && emit('warning', { taskId, message }); } catch {} };
+    emitStatus('graphify: aggiornamento in background (tetto 30s), worker avviato con grafo esistente...');
+    const update = await runCaptured(GRAPHIFY_BIN, ['update', GRAPHIFY_ROOT], GRAPHIFY_PRE_TASK_TIMEOUT_MS, GRAPHIFY_ROOT);
+    if (update.code !== 0) {
+      const msg = 'graphify update fallito (exit ' + update.code + '): ' + String(update.err || update.out || '').slice(-500);
+      emitWarning(msg + ' — proseguo con il grafo precedente');
+      console.error('[graphify-pre-task]', msg);
+      graphifyUpdateInFlight = null;
+      return { ok: false, before, after: graphifyStats(), error: msg };
+    }
+    emitStatus('graphify: grafo aggiornato, indicizzazione Chroma vault_graphify...');
+    const ingest = await runCaptured(GRAPHIFY_PY, [GRAPHIFY_INGEST], GRAPHIFY_PRE_TASK_TIMEOUT_MS, GRAPHIFY_ROOT);
+    const after = graphifyStats();
+    if (ingest.code !== 0) {
+      const msg = 'ingest_graphify fallito (exit ' + ingest.code + '): ' + String(ingest.err || ingest.out || '').slice(-500);
+      emitWarning(msg + ' — Stage 0 potrebbe leggere vault_graphify non riallineata');
+      console.error('[graphify-pre-task]', msg);
+      graphifyUpdateInFlight = null;
+      return { ok: false, before, after, error: msg };
+    }
+    writeHashManifest(current);
+    emitStatus('graphify: aggiornamento pre-task completato (' + after.nodes + ' nodi, ' + after.edges + ' archi, ' + after.updatedAt + ')');
+    graphifyUpdateInFlight = null;
+    return { ok: true, before, after };
+  })();
+  graphifyUpdateInFlight.catch(() => {});
+  return { ok: true, background: true, reason: 'aggiornamento graphify in background (max 30s), worker avviato con grafo esistente', before };
+}
+const NO_RESTART_GUARD = 'DIVIETO ASSOLUTO: NON riavviare, NON uccidere, NON fermare il server LIA (node backend/server.js, porta 5000), NON usare kill/pkill/killall/launchctl/pm2 restart su di esso. Il server e infrastruttura che ti ospita: se lo fermi perdi il tuo stesso risultato.';
+const BACKUP_RULE = 'REGOLA BACKUP (fissa): se modifichi codice di LIA (backend/, frontend/, test/), PRIMA crea un backup dei file che toccherai in .backups/<timestamp>/ dentro /Users/apple/Desktop/LIA e dichiara il percorso del backup nel report. Nessuna modifica senza backup: deve essere sempre possibile tornare alla versione precedente.';
+
+// Multer upload setup — session-upload cartella temporanea per sessione
+const UPLOAD_ROOT = path.join(os.tmpdir(), 'lia', 'chat_uploads');
+function sanitizeFilename(name) {
+  return String(name || '')
+    .replace(/[^a-z0-9._-]+/gi, '_')
+    .replace(/^_+|_+$/g, '')
+    .replace(/\.+$/, '')
+    .slice(0, 200) || 'upload';
+}
+// Ensures session-specific subfolder under UPLOAD_ROOT; caller must pass sessionId
+function sessionUploadDir(sessionId) {
+  const d = path.join(UPLOAD_ROOT, String(sessionId || 'default'));
+  try { fs.mkdirSync(d, { recursive: true }); } catch {}
+  return d;
+}
+
+// Config multer: singolo file, max 5MB, storage su disco in cartella per-sessione
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => {
+      const sessionId = req.query.sessionId || 'default';
+      cb(null, sessionUploadDir(sessionId));
+    },
+    filename: (req, file, cb) => {
+      cb(null, sanitizeFilename(file.originalname));
+    }
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    // Accetta tutti i tipi (frontend fa la sua validazione); nomi sicuri
+    cb(null, true);
+  }
+});
 const SESSION_HANDOFF_DIR = path.join(os.homedir(), 'Documents', 'AI-Agent-Memory', 'sessions');
+
+// ---------------------------------------------------------------------------
+// GET /api/workspace/files — lista lettura files confinati a /Users/apple/Desktop/LIA
+// ---------------------------------------------------------------------------
+app.get('/api/workspace/files', (req, res) => {
+  const root = '/Users/apple/Desktop/LIA';
+  try {
+    // Verify root exists and is within allowed path
+    if (!fs.existsSync(root)) {
+      return res.json({ success: false, error: 'root not found' });
+    }
+
+    const entries = fs.readdirSync(root, { withFileTypes: true });
+    const files = [];
+    // Solo file modificabili: niente directory ne' file senza estensione.
+    const allowedExt = new Set([
+      '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.py', '.md', '.json',
+      '.css', '.scss', '.html', '.sh', '.yml', '.yaml', '.txt', '.toml'
+    ]);
+
+    for (const entry of entries) {
+      // Skip dotfiles and dotdirectories
+      if (entry.name.startsWith('.')) continue;
+      if (entry.isDirectory()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!allowedExt.has(ext)) continue;
+      // Anti-traversal: skip any entry that would escape root
+      const fullPath = path.join(root, entry.name);
+      if (!fullPath.startsWith(path.resolve(root) + path.sep) && fullPath !== path.resolve(root)) continue;
+      try {
+        const stat = fs.statSync(fullPath);
+        files.push({
+          name: entry.name,
+          path: fullPath,
+          size: stat.size,
+          type: 'file',
+          mtime: stat.mtimeMs
+        });
+      } catch {}
+    }
+    files.sort((a, b) => b.mtime - a.mtime);
+    for (const f of files) delete f.mtime;
+
+    res.json({ success: true, uploaded: files });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
 
 // ---------------------------------------------------------------------------
 // MCP Registry (Tranche 3) — on-demand discovery, no secrets in context
 // ---------------------------------------------------------------------------
-const DEFAULT_MCP_REGISTRY = path.join(os.homedir(), '.cora', 'mcp_servers.json');
+const DEFAULT_MCP_REGISTRY = path.join(os.homedir(), '.lia', 'mcp_servers.json');
 
 function loadMcpRegistry(registryPath) {
   const resolvedPath = registryPath || process.env.LIA_MCP_REGISTRY || DEFAULT_MCP_REGISTRY;
@@ -118,7 +461,12 @@ async function listMcpTools(serverName, timeoutMs = 15000) {
   const server = registry.find(s => s.name === serverName);
   if (!server) return { server: serverName, tools: [], error: 'server non trovato nel registro' };
   if (server.enabled === false) return { server: serverName, tools: [], error: 'server disabilitato' };
-  if (server.type === 'remote') return { server: serverName, tools: [], error: 'remote non supportato in questa slice' };
+  if (server.type === 'remote') {
+    const res = await mcpRemoteSession(serverName, 'tools/list', {}, timeoutMs);
+    if (res.error) return { server: serverName, tools: [], error: res.error, statusCode: res.statusCode };
+    const tools = (res.json && res.json.result && res.json.result.tools) || [];
+    return { server: serverName, tools: tools.map(t => ({ name: t.name, description: (t.description || '').slice(0, 200) })) };
+  }
 
   const resolvedPath = process.env.LIA_MCP_REGISTRY || DEFAULT_MCP_REGISTRY;
   let fullConfig;
@@ -144,6 +492,10 @@ async function listMcpTools(serverName, timeoutMs = 15000) {
       return resolve({ server: serverName, tools: [], error: 'spawn fallito: ' + String((e && e.message) || e) });
     }
     if (child.stderr) child.stderr.resume();
+    // EPIPE su stdin/stdout di un processo MCP chiuso non deve abbattere il backend.
+    try { child.stdin.on('error', () => {}); } catch {}
+    try { child.stdout.on('error', () => {}); } catch {}
+    try { child.stderr.on('error', () => {}); } catch {}
 
     let stdoutBuf = '';
     let settled = false;
@@ -235,7 +587,17 @@ async function mcpCall(serverName, toolName, args = {}, timeoutMs = 20000) {
   const server = registry.find(s => s.name === serverName);
   if (!server) return { server: serverName, tool: toolName, error: 'server non trovato nel registro', content: [] };
   if (server.enabled === false) return { server: serverName, tool: toolName, error: 'server disabilitato', content: [] };
-  if (server.type === 'remote') return { server: serverName, tool: toolName, error: 'remote non supportato in questa slice', content: [] };
+  if (server.type === 'remote') {
+    const res = await mcpRemoteSession(serverName, 'tools/call', { name: toolName, arguments: args }, timeoutMs);
+    if (res.error) return { server: serverName, tool: toolName, error: res.error, content: [], statusCode: res.statusCode };
+    const content = (res.json && res.json.result && res.json.result.content) || [];
+    return { server: serverName, tool: toolName, content: content.slice(0, 20).map(item => {
+      if (item && typeof item === 'object' && item.type === 'text' && typeof item.text === 'string') {
+        return { ...item, text: redactSecrets(item.text.slice(0, 2000)) };
+      }
+      return item;
+    }) };
+  }
 
   const resolvedPath = process.env.LIA_MCP_REGISTRY || DEFAULT_MCP_REGISTRY;
   let fullConfig;
@@ -261,6 +623,10 @@ async function mcpCall(serverName, toolName, args = {}, timeoutMs = 20000) {
       return resolve({ server: serverName, tool: toolName, error: 'spawn fallito: ' + String((e && e.message) || e), content: [] });
     }
     if (child.stderr) child.stderr.resume();
+    // EPIPE su stdin/stdout di un processo MCP chiuso non deve abbattere il backend.
+    try { child.stdin.on('error', () => {}); } catch {}
+    try { child.stdout.on('error', () => {}); } catch {}
+    try { child.stderr.on('error', () => {}); } catch {}
 
     let stdoutBuf = '';
     let settled = false;
@@ -352,10 +718,185 @@ async function mcpCall(serverName, toolName, args = {}, timeoutMs = 20000) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// MCP remoti — trasporto Streamable HTTP (Tranche 3 esteso)
+// POST JSON-RPC: initialize -> notifications/initialized -> tools/list | tools/call
+// Header: Accept: application/json, text/event-stream ; gestione SSE + Mcp-Session-Id
+// Auth/OAuth assente -> errore chiaro 401, mai crash.
+// ---------------------------------------------------------------------------
+
+function mcpRemoteHeaders(config) {
+  const headers = {};
+  if (config && typeof config.headers === 'object' && !Array.isArray(config.headers)) {
+    for (const [k, v] of Object.entries(config.headers)) {
+      if (v !== undefined && v !== null) headers[String(k)] = String(v);
+    }
+  }
+  return headers;
+}
+
+function mcpRemoteHasAuth(config) {
+  if (!config) return false;
+  if (config.oauth && typeof config.oauth === 'object' && Object.keys(config.oauth).length > 0) return true;
+  const headers = mcpRemoteHeaders(config);
+  return Boolean(headers['Authorization'] || headers['authorization'] || headers['x-api-key']);
+}
+
+function parseSseJson(text) {
+  if (typeof text !== 'string') return null;
+  let lastData = null;
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('data:')) {
+      const payload = trimmed.slice(5).trimStart();
+      if (payload && payload !== '[object Object]') {
+        try { lastData = JSON.parse(payload); } catch { lastData = null; }
+      }
+    }
+  }
+  return lastData;
+}
+
+async function mcpRemoteFetch(url, payload, config, sessionId, timeoutMs) {
+  const headers = {
+    Accept: 'application/json, text/event-stream',
+    'Content-Type': 'application/json',
+    ...mcpRemoteHeaders(config),
+  };
+  if (sessionId) headers['Mcp-Session-Id'] = sessionId;
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    return { error: 'connessione remota fallita: ' + redactSecrets(String((e && e.message) || e)), statusCode: 0 };
+  }
+  const statusCode = res.status;
+  const contentType = res.headers.get('content-type') || '';
+  const sessionIdHeader = res.headers.get('mcp-session-id') || res.headers.get('Mcp-Session-Id') || null;
+  let text;
+  try { text = await res.text(); } catch (e) {
+    return { error: 'risposta remota illeggibile: ' + redactSecrets(String((e && e.message) || e)), statusCode };
+  }
+  if (!res.ok) {
+    let detail = '';
+    try { const j = JSON.parse(text); if (j && j.error) detail = String(j.error.message || j.error || ''); } catch {}
+    const extra = detail ? ' — ' + redactSecrets(String(detail).slice(0, 300)) : '';
+    const authNote = statusCode === 401 ? ': OAuth/autenticazione richiesta dal server remoto' : '';
+    return { error: 'HTTP ' + statusCode + authNote + extra, statusCode };
+  }
+  let json;
+  if (contentType.includes('text/event-stream')) {
+    json = parseSseJson(text);
+  } else {
+    try { json = JSON.parse(text); } catch (e) {
+      return { error: 'risposta remota non JSON: ' + redactSecrets(text.slice(0, 200)), statusCode };
+    }
+  }
+  if (!json || typeof json !== 'object') {
+    return { error: 'risposta remota non valida', statusCode };
+  }
+  return { json, statusCode, sessionId: sessionIdHeader, text };
+}
+
+async function mcpRemoteSession(serverName, method, params, timeoutMs) {
+  const registry = loadMcpRegistry();
+  const server = registry.find(s => s.name === serverName);
+  if (!server) return { error: 'server non trovato nel registro' };
+  if (server.enabled === false) return { error: 'server disabilitato' };
+  if (server.type !== 'remote') return { error: 'server non remoto' };
+
+  const resolvedPath = process.env.LIA_MCP_REGISTRY || DEFAULT_MCP_REGISTRY;
+  let fullConfig;
+  try {
+    const content = fs.readFileSync(resolvedPath, 'utf8');
+    const parsed = JSON.parse(content);
+    fullConfig = parsed?.mcpServers?.[serverName];
+  } catch {
+    return { error: 'errore lettura registro per server remoto' };
+  }
+  if (!fullConfig || !fullConfig.url) {
+    return { error: 'server remoto senza url valido' };
+  }
+
+  // Auth/OAuth assente -> errore chiaro 401 invece di crash
+  if (!mcpRemoteHasAuth(fullConfig)) {
+    return { error: '401: OAuth/autenticazione non configurata per il server remoto "' + serverName + '"', statusCode: 401 };
+  }
+
+  const url = fullConfig.url;
+  let sessionId = null;
+
+  // 1) initialize
+  const init = await mcpRemoteFetch(url, {
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'lia-mcp-client', version: '1.0.0' } }
+  }, fullConfig, null, timeoutMs);
+  if (init.error) return init;
+  sessionId = init.sessionId || null;
+
+  // 2) notifications/initialized (notifica: non attesa risposta critica)
+  await mcpRemoteFetch(url, {
+    jsonrpc: '2.0', method: 'notifications/initialized', params: {}
+  }, fullConfig, sessionId, timeoutMs).catch(() => {});
+
+  // 3) richiesta effettiva (tools/list o tools/call)
+  return mcpRemoteFetch(url, { jsonrpc: '2.0', id: 2, method, params }, fullConfig, sessionId, timeoutMs);
+}
+
 // Session persistence (Tranche 1)
 const SESSIONS_DIR = path.join(os.homedir(), '.lia', 'sessions');
 function resolveSessionsDir() {
   return process.env.LIA_SESSIONS_DIR ? path.resolve(process.env.LIA_SESSIONS_DIR) : SESSIONS_DIR;
+}
+
+// ---------------------------------------------------------------------------
+// Persistenza esiti task su disco (JSONL, una riga per esito terminale).
+// appendTaskOutcome ha path iniettabile: isolata e testabile senza server.
+// ---------------------------------------------------------------------------
+const OUTCOMES_FILE = path.join(TASK_REPO_ROOT, 'database_vault', 'task_outcomes.jsonl');
+
+function ensureOutcomesDir(outcomesFile) {
+  try { fs.mkdirSync(path.dirname(outcomesFile), { recursive: true }); } catch {}
+}
+
+function appendTaskOutcome(outcome, outcomesFile = OUTCOMES_FILE) {
+  try {
+    ensureOutcomesDir(outcomesFile);
+    fs.appendFileSync(outcomesFile, JSON.stringify(outcome) + '\n', 'utf8');
+    return true;
+  } catch (e) {
+    console.error('[task-outcomes] scrittura fallita:', String((e && e.message) || e).slice(0, 200));
+    return false;
+  }
+}
+
+function readLastTaskOutcome(taskId, outcomesFile = OUTCOMES_FILE) {
+  try {
+    if (!fs.existsSync(outcomesFile)) return null;
+    let last = null;
+    const data = fs.readFileSync(outcomesFile, 'utf8');
+    for (const line of data.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      let o;
+      try { o = JSON.parse(line); } catch { continue; }
+      if (o && o.taskId === taskId) last = o;
+    }
+    return last;
+  } catch { return null; }
+}
+
+function buildTaskOutcome({ taskId, sessionId, stato, harness, modello, verificationMissing, durata, timestamp } = {}) {
+  const o = { taskId, sessionId, stato, timestamp: timestamp || new Date().toISOString() };
+  if (harness != null) o.harness = harness;
+  if (modello != null) o.modello = modello;
+  if (verificationMissing != null) o.verificationMissing = verificationMissing;
+  if (durata != null) o.durata = durata;
+  return o;
 }
 
 let routerWorkspaceInitialized = false;
@@ -456,7 +997,7 @@ try {
 const HARNESS_IDS = Object.keys(HARNESS_REGISTRY.harnesses);
 const RUNNER_IMPLS = {
   opencode: runOpenCode, aider: runAider, hermes: runHermes, deepseek: runDsh,
-  vscode: runVscode, antigravity: runAntigravity, claude: runClaude,
+  vscode: runVscode, claude: runClaude,
   codex: runCodex, copilot: runCopilot
 };
 const RUNNERS = Object.fromEntries(
@@ -958,6 +1499,25 @@ function loadSkillBodies(skills) {
   return parts.join('\n\n');
 }
 
+async function buildPromptForDecision(task, conv, decision) {
+  const baseTask = String(task || '').trim();
+  const skillText = '';
+  let prompt = NO_RESTART_GUARD + '\n' + BACKUP_RULE + '\n\n' + baseTask;
+  try {
+    const { buildIgContext } = require('./ig_context');
+    const igCtx = await buildIgContext(baseTask);
+    if (igCtx) prompt = igCtx + '\n\n' + prompt;
+  } catch (e) {
+    console.error('[ig_context] errore:', String((e && e.message) || e).slice(0, 200));
+  }
+  const prefix = buildContextPrefix(conv);
+  if (prefix) prompt = prefix + '\n\nTask attuale: ' + prompt;
+  if (decision && Array.isArray(decision.mcp_scelti) && decision.mcp_scelti.length) {
+    prompt += '\n\nMCP OBBLIGATORI (LangGraph/mcp_eval): ' + decision.mcp_scelti.join(', ') + '. Usa Code Mode (POST /api/mcp/code-mode) come via primaria; i server non presenti tra i tool nativi esistono solo via Code Mode. Nel sommario dichiara per ciascun server: usato (quale tool, per cosa) oppure non usato (motivo concreto). Verifica tre stati: usato+dichiarato=ok; usato+non dichiarato=warning; dichiarato usato ma nessuna chiamata broker=violazione. Obbligo duro solo su evidenza nel task. Fallback: POST /api/mcp/call. ' + GITHUB_RATE_LIMIT_POLICY_IT;
+  }
+  return prompt;
+}
+
 function isRetryableStatus(status) {
   const s = Number(status);
   if (!Number.isFinite(s)) return false;
@@ -981,6 +1541,8 @@ function nvidiaHttpError(status) {
 }
 
 async function nvidiaComplete(messages, maxTokens, timeoutMs) {
+  if (!breakerAllow(nvidiaBreaker)) throw breakerOpenError(nvidiaBreaker);
+
   const request = async () => {
     const ctl = new AbortController();
     const waitMs = Math.max(NVIDIA_RESPONSE_TIMEOUT_MS, Number(timeoutMs) || 0);
@@ -1008,17 +1570,23 @@ async function nvidiaComplete(messages, maxTokens, timeoutMs) {
     }
   };
 
+  let lastErr;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      return await request();
+      const result = await request();
+      breakerRecordSuccess(nvidiaBreaker);
+      return result;
     } catch (e) {
+      lastErr = e;
       if (attempt === 0 && e && e.retryable) {
         await new Promise(res => setTimeout(res, nvidiaRetryDelayMs()));
         continue;
       }
-      throw e;
+      break;
     }
   }
+  if (lastErr && isNvidiaRateLimitSignal(lastErr.status, lastErr.message)) breakerRecordFailure(nvidiaBreaker, lastErr);
+  throw lastErr;
 }
 
 async function decideHarnessAI(task, conv, stage0Context = '') {
@@ -1029,7 +1597,6 @@ async function decideHarnessAI(task, conv, stage0Context = '') {
   const explicitMatch = head.match(/\b(claude code|claude)\b/i) ? 'claude' :
     head.match(/\bcodex\b/i) ? 'codex' :
     head.match(/\b(github copilot|copilot)\b/i) ? 'copilot' :
-    head.match(/\b(antigravity|anti-gravity)\b/i) ? 'antigravity' :
     head.match(/\bvs\s?code\b|visual studio code/i) ? 'vscode' :
     head.match(/\bopencode\b/i) ? 'opencode' :
     head.match(/\baider\b/i) ? 'aider' :
@@ -1057,9 +1624,9 @@ ${stage0Context || 'nessun contesto recuperato'}.
 REGOLE: comandi da terminale, gh, git, file di sistema, debug -> opencode oppure deepseek; modifica precisa di uno o pochi file nominati -> vscode; refactor o edit di codice su piu file in repo git -> aider; spiegazioni, concetti, domande senza azioni sul computer -> hermes; ricerche ed esplorazioni lunghe multi-step -> hermes oppure deepseek. Ignora l harness precedente salvo follow-up brevissimi: decidi dal contenuto del task. Un refactor o una modifica di codice su un intero modulo o piu file va SEMPRE ad aider, mai a hermes. Se il task nomina un file preciso da correggere va a vscode. La reason deve essere al massimo 20 parole e citare parole del task. La reason deve citare solo elementi presenti nel task: vietato inventare file, configurazioni o contesto non nominati. Se il task nomina esplicitamente un harness, sceglilo.
 SKILL CANDIDATE (solo queste, max 3, 0 se non utili):
 ${candidateList || 'nessuna'}
-Regole skill: scegli 0-3 skill SOLO tra le candidate elencate sopra, solo se davvero utili al task. antigravity per task precise su file come vscode. Nei skills scrivi SOLO il nome nudo della skill, senza parentesi ne harness.
+Regole skill: scegli 0-3 skill SOLO tra le candidate elencate sopra, solo se davvero utili al task. Nei skills scrivi SOLO il nome nudo della skill, senza parentesi ne harness.
 Esempi: "spiegami cos e una closure" -> hermes; "esegui git status" -> opencode; "correggi la funzione login in auth.js" -> vscode; "refactor di tutto il modulo pagamenti" -> aider; "cerca su GitHub librerie per X e confrontale" -> deepseek.
-Capacita: opencode=agente con shell/file/grep, ideale per comandi terminale gh git file e debug; aider=edit codice su git, NIENTE shell; hermes=agente esplorativo task lunghi; deepseek=DeepSeek Harness (dsh) con tool file/shell in workspace; vscode=agente Continue preciso su file con VS Code aperto, per modifiche mirate; antigravity=agente Continue preciso su file con Antigravity IDE, per modifiche mirate.
+Capacita: opencode=agente con shell/file/grep, ideale per comandi terminale gh git file e debug; aider=edit codice su git, NIENTE shell; hermes=agente esplorativo task lunghi; deepseek=DeepSeek Harness (dsh) con tool file/shell in workspace; vscode=agente Continue preciso su file con VS Code aperto, per modifiche mirate.
 TASK ATTUALE: ${task}.
 Harness precedente: ${prev || 'nessuno'}.
 Messaggi in sessione col numero: ${conv.messages.length}.
@@ -1084,6 +1651,8 @@ Sintesi sessione: ${(conv.summary||'').slice(0,800)}.`;
 }
 
 function contextTokens(conv){ let t = estimateTokens(conv.summary||''); for (const m of (conv.messages||[])) t += estimateTokens(m.content||''); return t; }
+function adminContextTokens(conv){ let t = estimateTokens(conv.adminSummary||''); for (const m of (conv.adminMessages||[])) t += estimateTokens(m.content||''); return t; }
+async function maybeCompactAdmin(conv, emit){ const before = adminContextTokens(conv); if (!shouldCompact(before) || (conv.adminMessages||[]).length <= COMPACT_KEEP + 2) return false; const old = conv.adminMessages.slice(0, conv.adminMessages.length - COMPACT_KEEP); let sintesi; let degraded = false; try { sintesi = await nvidiaComplete([{role:'user', content: 'Riassumi in italiano questa conversazione amministratore in massimo 400 parole. Preserva: decisioni prese, modelli scelti, motivi, problemi aperti.\n\n' + old.map(m=>(m.role==='user'?'UTENTE: ':'ASSISTENTE: ')+m.content).join('\n') }], 1500, 60000); } catch { sintesi = '[sintesi non disponibile]'; degraded = true; } conv.adminSummary = ((conv.adminSummary||'') + '\n' + sintesi).trim(); conv.adminMessages = conv.adminMessages.slice(-COMPACT_KEEP); conv.adminCompactions = (conv.adminCompactions||0)+1; const after = adminContextTokens(conv); if (emit) emit('context', { tokens: after, before, limit: CONTEXT_LIMIT, pct: Math.min(100, Math.round(after/CONTEXT_LIMIT*100)), compacted: true, degraded, compactions: conv.adminCompactions, admin: true }); return true; }
 function buildContextPrefix(conv){ const parts=[]; if (conv.summary) parts.push('Sintesi contesto precedente:\n'+conv.summary); const last=(conv.messages||[]).slice(-6); if (last.length) parts.push('Ultimi scambi:\n'+last.map(m=>(m.role==='user'?'UTENTE: ':'ASSISTENTE: ')+String(m.content||'').slice(0,600)).join('\n')); return parts.join('\n\n'); }
 async function maybeCompact(conv, emit){ const before = contextTokens(conv); if (!shouldCompact(before) || (conv.messages||[]).length <= COMPACT_KEEP + 2) return false; const old = conv.messages.slice(0, conv.messages.length - COMPACT_KEEP); let sintesi; let degraded = false; try { sintesi = await nvidiaComplete([{role:'user', content: 'Riassumi in italiano questa conversazione agente in massimo 400 parole. Preserva: task originale, decisioni prese, nomi di file, marker/codici citati, problemi aperti. Taglia tentativi falliti e dettagli verbosi.\n\n' + old.map(m=>(m.role==='user'?'UTENTE: ':'ASSISTENTE: ')+m.content).join('\n') }], 1500, 60000); } catch { sintesi = '[sintesi non disponibile: turni precedenti omessi]'; degraded = true; } conv.summary = ((conv.summary||'') + '\n' + sintesi).trim(); conv.messages = conv.messages.slice(-COMPACT_KEEP); conv.compactions = (conv.compactions||0)+1; const after = contextTokens(conv); if (emit) emit('context', { tokens: after, before, limit: CONTEXT_LIMIT, pct: Math.min(100, Math.round(after/CONTEXT_LIMIT*100)), compacted: true, degraded, compactions: conv.compactions }); return true; }
 
@@ -1108,7 +1677,10 @@ function getSession(sid) {
       compactions: 0,
       dshSession: null,
       ocSession: null,   // sessione OpenCode per continuità tra task
-      hermesSession: null
+      hermesSession: null,
+      adminMessages: [],  // contesto separato per l'amministratore
+      adminSummary: '',   // sintesi separata per l'amministratore
+      adminCompactions: 0
     });
   }
   return sessions.get(sid);
@@ -1134,7 +1706,10 @@ function serializeSession(conv) {
     compactions: Number.isFinite(conv.compactions) ? conv.compactions : 0,
     ocSession: conv.ocSession || null,
     dshSession: conv.dshSession || null,
-    hermesSession: conv.hermesSession || null
+    hermesSession: conv.hermesSession || null,
+    adminMessages: Array.isArray(conv.adminMessages) ? conv.adminMessages.map(m => ({role: m.role, content: typeof m.content === 'string' ? m.content.slice(0, 20000) : ''})) : [],
+    adminSummary: typeof conv.adminSummary === 'string' ? conv.adminSummary : '',
+    adminCompactions: Number.isFinite(conv.adminCompactions) ? conv.adminCompactions : 0
   };
 }
 
@@ -1155,6 +1730,9 @@ function restoreSessionData(sid, data) {
     if (data.ocSession) conv.ocSession = data.ocSession;
     if (data.dshSession) conv.dshSession = data.dshSession;
     if (data.hermesSession) conv.hermesSession = data.hermesSession;
+    if (Array.isArray(data.adminMessages)) conv.adminMessages = data.adminMessages;
+    if (typeof data.adminSummary === 'string') conv.adminSummary = data.adminSummary;
+    if (Number.isFinite(data.adminCompactions)) conv.adminCompactions = data.adminCompactions;
   } catch {
     // Dati corrotti: sessione fresca
     sessions.delete(sid);
@@ -1210,15 +1788,48 @@ function loadAllSessions() {
 // ---------------------------------------------------------------------------
 function broadcast(sid, event, data) {
   const conv = getSession(sid);
-  conv.events.push({ event, data });
+  // seq monotono per sessione: non si resetta quando il buffer viene tagliato,
+  // cosi' il client non perde eventi ne' li riprocessa.
+  conv.eventSeq = (conv.eventSeq || 0) + 1;
+  conv.events.push({ event, data, seq: conv.eventSeq });
   if (conv.events.length > 800) conv.events.shift();
+  if (data && data.taskId && (event === 'done' || event === 'error') && conv.runningTaskId === data.taskId) {
+    conv.runningTaskId = null;
+  }
+  // Persistenza esito terminale su disco: 'done' -> completed, 'error' -> failed.
+  // 'unverified' e 'blocked' sono stati derivati: registrati dove rilevati (GET /api/tasks).
+  if (data && data.taskId && (event === 'done' || event === 'error')) {
+    try {
+      const stato = event === 'done' ? 'completed' : 'failed';
+      const last = readLastTaskOutcome(data.taskId);
+      if (!last || last.stato !== stato) {
+        appendTaskOutcome(buildTaskOutcome({
+          taskId: data.taskId,
+          sessionId: sid,
+          stato,
+          harness: data.harness != null ? data.harness : null,
+          modello: conv && conv.adminModelloZen ? conv.adminModelloZen : null,
+          verificationMissing: data.verificationMissing,
+          durata: conv && Number.isFinite(conv.taskAvviataIl) ? Date.now() - conv.taskAvviataIl : undefined,
+        }));
+      }
+    } catch (e) {
+      console.error('[task-outcomes] registrazione fallita:', String((e && e.message) || e).slice(0, 200));
+    }
+  }
 }
 
 app.get('/api/events', (req, res) => {
   const sid = req.query.sessionId || 'default';
-  const since = parseInt(req.query.since || '0', 10);
+  const since = parseInt(req.query.since || '0', 10) || 0;
   const conv = getSession(sid);
-  res.json({ events: conv.events.slice(since), total: conv.events.length });
+  const events = conv.events.filter(e => (typeof e.seq === 'number' ? e.seq > since : true));
+  res.json({
+    events,
+    total: conv.events.length,
+    lastSeq: conv.eventSeq || 0,
+    runningTaskId: conv.runningTaskId || null
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1280,36 +1891,45 @@ function spawnStream(cmd, args, opts, handlers) {
 // HARNESS 1: OpenCode  → agente reale con tool
 // ---------------------------------------------------------------------------
 async function runOpenCode(task, conv, sid, taskId, emit) {
-  // Prova tutti i modelli OpenCode Zen con fallback: se entro 5s nessun output,
-  // passa al modello successivo. Se tutti falliscono (rate limit), lancia errore
-  // per triggerare il fallback su NVIDIA API (aider).
-  const modelsToTry = OPENCODE_ZEN_MODELS.slice();
+  // Worker OpenCode: usa modello scelto dall'amministratore (modello_zen) se disponibile,
+  // altrimenti fallback su modelli NVIDIA 120B
+  const adminModel = conv && conv.adminModelloZen ? conv.adminModelloZen : null;
+  let modelsToTry = [];
+  if (adminModel) {
+    modelsToTry = [adminModel];
+    // Fallback: aggiungi 120B NVIDIA se il modello admin non è NVIDIA
+    if (!adminModel.startsWith('nvidia/')) {
+      modelsToTry.push(...OPENCODE_NVIDIA_MODELS);
+    }
+  } else {
+    modelsToTry = OPENCODE_NVIDIA_MODELS.slice();
+  }
   let lastError = null;
   let lastToolError = '';
 
   for (const model of modelsToTry) {
-    emit('status', { text: 'opencode: provo modello ' + model + '...' });
+    emit('status', { text: 'opencode: provo modello NVIDIA ' + model + '...' });
     try {
       const result = await runOpenCodeSingleModel(task, conv, sid, taskId, emit, model);
       if (result && result.trim()) {
-        emit('status', { text: 'opencode: modello ' + model + ' ha prodotto output' });
+        emit('status', { text: 'opencode: modello NVIDIA ' + model + ' ha prodotto output' });
         return result;
       }
     } catch (e) {
       const msg = String((e && e.message) || e);
       lastError = msg;
       if (msg.includes('rate') || msg.includes('429') || msg.includes('limit') || msg.includes('stalled') || msg.includes('timeout')) {
-        emit('status', { text: 'opencode: modello ' + model + ' non disponibile (' + msg.slice(0, 80) + ') → prossimo modello' });
+        emit('status', { text: 'opencode: modello NVIDIA ' + model + ' non disponibile (' + msg.slice(0, 80) + ') → prossimo modello' });
         continue;
       }
       // Errore non rate-limit: prova comunque il prossimo
-      emit('status', { text: 'opencode: modello ' + model + ' errore (' + msg.slice(0, 80) + ') → prossimo modello' });
+      emit('status', { text: 'opencode: modello NVIDIA ' + model + ' errore (' + msg.slice(0, 80) + ') → prossimo modello' });
       continue;
     }
   }
 
-  // Tutti i modelli OpenCode Zen hanno fallito → lancia errore per fallback su NVIDIA
-  throw new Error('opencode: tutti i modelli Zen hanno fallito (ultimo: ' + (lastError || 'nessun output') + ') → fallback NVIDIA API');
+  // Tutti i modelli OpenCode NVIDIA hanno fallito → lancia errore per fallback su NVIDIA API (aider)
+  throw new Error('opencode: tutti i modelli NVIDIA hanno fallito (ultimo: ' + (lastError || 'nessun output') + ') → fallback NVIDIA API');
 }
 
 async function runOpenCodeSingleModel(task, conv, sid, taskId, emit, model) {
@@ -1321,6 +1941,7 @@ async function runOpenCodeSingleModel(task, conv, sid, taskId, emit, model) {
     const args = ['run', prompt, '--pure', '--auto', '--format', 'json', '--dir', conv.workdir, '--model', model];
     if (conv.ocSession) args.push('-s', conv.ocSession);
     let finalText = '', procErr = null;
+    const toolStats = { total: 0, completed: 0, running: 0, error: 0, pending: 0, succeeded: 0, failed: 0 };
     let firstOutputReceived = false;
     let firstOutputTimer = null;
 
@@ -1348,12 +1969,14 @@ async function runOpenCodeSingleModel(task, conv, sid, taskId, emit, model) {
       };
 
       // Timer per primo output: se entro 5s nessun output, uccidi e fallisci
+      // Timer unico per primo output: nessuna riduzione per classe di task.
+      const firstOutputTimeout = OPENCODE_FIRST_OUTPUT_TIMEOUT_MS;
       firstOutputTimer = setTimeout(() => {
         if (!firstOutputReceived) {
           try { child.kill('SIGKILL'); } catch {}
-          finish(reject, new Error('no-first-output: nessun output entro ' + OPENCODE_FIRST_OUTPUT_TIMEOUT_MS + 'ms (rate limit probabile)'));
+          finish(reject, new Error('no-first-output: nessun output entro ' + firstOutputTimeout + 'ms (rate limit probabile)'));
         }
-      }, OPENCODE_FIRST_OUTPUT_TIMEOUT_MS);
+      }, firstOutputTimeout);
 
       const timer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch {}
@@ -1383,12 +2006,21 @@ async function runOpenCodeSingleModel(task, conv, sid, taskId, emit, model) {
             }
             if (j.type === 'tool_use' && j.part?.tool) {
               const st = j.part.state || {};
-              if (st.status === 'error' && (st.error || st.title)) lastToolError = String(st.error || st.title);
+              const statusNorm = String(st.status || '').toLowerCase();
+              toolStats.total++;
+              if (statusNorm === 'error' || statusNorm === 'failed' || statusNorm === 'failure') { toolStats.error++; toolStats.failed++; }
+              else if (statusNorm === 'completed' || statusNorm === 'complete' || statusNorm === 'success' || statusNorm === 'succeeded' || statusNorm === 'done' || statusNorm === 'ok') { toolStats.completed++; toolStats.succeeded++; }
+              else if (statusNorm === 'running') { toolStats.running++; }
+              else if (statusNorm === 'pending') { toolStats.pending++; }
+              else if (st.error) { toolStats.error++; toolStats.failed++; }
+              if ((st.status === 'error' || st.error) && (st.error || st.title)) lastToolError = String(st.error || st.title);
               emit('tool', { taskId, tool: j.part.tool, title: st.title || (st.input && st.input.command) || '', status: st.status || '', ...(st.error ? { error: String(st.error).slice(0, 300) } : {}) });
             }
             if (j.type === 'text' && j.part?.text) {
+              // OpenCode puo' riemettere lo stesso testo finale in piu' step:
+              // senza dedup il frontend lo appende ripetuto nella bolla.
+              if (j.part.text !== finalText) emit('token', { taskId, delta: j.part.text });
               finalText = j.part.text;
-              emit('token', { taskId, delta: j.part.text });
             }
             if (j.type === 'session.error') {
               const msg = j.properties?.error?.data?.message || j.properties?.error?.name || 'errore sessione';
@@ -1402,7 +2034,18 @@ async function runOpenCodeSingleModel(task, conv, sid, taskId, emit, model) {
         if (lineBuf.trim()) {
           try {
             const j = JSON.parse(lineBuf);
-            if (j.type === 'text' && j.part?.text) { finalText = j.part.text; emit('token', { taskId, delta: j.part.text }); }
+            if (j.type === 'tool_use' && j.part?.tool) {
+              const st = j.part.state || {};
+              const statusNorm = String(st.status || '').toLowerCase();
+              toolStats.total++;
+              if (statusNorm === 'error' || statusNorm === 'failed' || statusNorm === 'failure') { toolStats.error++; toolStats.failed++; }
+              else if (statusNorm === 'completed' || statusNorm === 'complete' || statusNorm === 'success' || statusNorm === 'succeeded' || statusNorm === 'done' || statusNorm === 'ok') { toolStats.completed++; toolStats.succeeded++; }
+              else if (statusNorm === 'running') { toolStats.running++; }
+              else if (statusNorm === 'pending') { toolStats.pending++; }
+              else if (st.error) { toolStats.error++; toolStats.failed++; }
+              if ((st.status === 'error' || st.error) && (st.error || st.title)) lastToolError = String(st.error || st.title);
+            }
+            if (j.type === 'text' && j.part?.text) { if (j.part.text !== finalText) emit('token', { taskId, delta: j.part.text }); finalText = j.part.text; }
           } catch {}
         }
         finish(resolve, { code, out, err });
@@ -1411,16 +2054,40 @@ async function runOpenCodeSingleModel(task, conv, sid, taskId, emit, model) {
     });
 
     if (procErr) throw procErr;
-    return { finalText, code };
+    return { finalText, code, toolStats };
   };
 
   let r = await attempt(task);
   if (!r.finalText.trim() && conv.ocSession) {
     emit('status', { text: 'turno senza risposta' + (lastToolError ? ' (errore tool: ' + lastToolError.slice(0, 120) + ')' : '') + ' \u2192 riprovo nella stessa sessione' });
-    r = await attempt('Il turno precedente si e chiuso senza una risposta finale' + (lastToolError ? ', con questo errore del tool: ' + lastToolError : '') + '. Riprova ora a completare il task in modo semplice e poi dimmi in una frase cosa hai fatto. Task originale: ' + task);
+    const prevStats = r.toolStats;
+    r = await attempt('Il turno precedente si e chiuso senza una risposta finale' + (lastToolError ? ', con questo errore del tool: ' + lastToolError : '') + '. Riprova ora a completare il task in modo diretto e poi dimmi in una frase cosa hai fatto. Task originale: ' + task);
+    if (prevStats && r.toolStats) { for (const k of Object.keys(r.toolStats)) r.toolStats[k] += prevStats[k] || 0; }
   }
   if (!r.finalText.trim()) throw new Error('opencode: nessun testo finale (exit ' + r.code + ')' + (lastToolError ? ' \u2014 ultimo errore tool: ' + lastToolError.slice(0, 200) : ''));
+  if (r.code !== 0 && r.code != null) throw new Error('opencode: processo uscito con exit code ' + r.code + (lastToolError ? ' - ultimo errore tool: ' + lastToolError.slice(0, 200) : ''));
+  if (r.toolStats && r.toolStats.failed > 0 && r.toolStats.succeeded === 0) throw new Error('opencode: tool in errore senza tool riuscite (' + r.toolStats.failed + ' errori)' + (lastToolError ? ' - ultimo errore tool: ' + lastToolError.slice(0, 200) : ''));
+  // La verifica "task d'azione" deve guardare il messaggio originale
+  // dell'utente, non il prompt aumentato (contesto, riferimenti e
+  // personalita' contengono verbi e path che la farebbero scattare sempre,
+  // scartando risposte testuali corrette e forzando fallback lenti).
+  const originalTask = (() => {
+    const msgs = (conv && conv.messages) || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i].role === 'user' && msgs[i].content) return msgs[i].content;
+    }
+    return task;
+  })();
+  if (isActionTask(originalTask) && (!r.toolStats || r.toolStats.succeeded === 0)) throw new Error("opencode: task d'azione senza tool call riuscite (tool_use totali: " + (r.toolStats ? r.toolStats.total : 0) + ', riuscite: 0) - non verificato');
   return r.finalText;
+}
+
+// Fallback azioni dopo esaurimento modelli OpenCode: forza OpenCode con
+// Nemotron NVIDIA diretto. Mai Aider per task d'azione: Aider non ha shell
+// ne tool di sistema e risponde senza eseguire (fallimento osservato).
+async function runOpenCodeNvidiaFallback(task, conv, sid, taskId, emit) {
+  emit('status', { text: 'fallback azioni: OpenCode forzato su Nemotron NVIDIA 120B (shell disponibile)' });
+  return runOpenCodeSingleModel(task, conv, sid, taskId, emit, 'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b');
 }
 
 // ---------------------------------------------------------------------------
@@ -1451,7 +2118,7 @@ async function runAider(task, conv, sid, taskId, emit) {
   ];
 
   let raw = '', streamedUpTo = 0;
-  await spawnStream('aider', args, { cwd: conv.workdir }, {
+  const aiderResult = await spawnStream('aider', args, { cwd: conv.workdir }, {
     onChunk: s => {
       raw += s;
       // Appena Aider entra nella sezione ANSWER, inoltra le righe complete: niente piu attesa muta fino a fine processo
@@ -1468,6 +2135,7 @@ async function runAider(task, conv, sid, taskId, emit) {
       if (clean) emit('token', { taskId, delta: clean });
     }
   });
+  if (aiderResult.code !== 0 && aiderResult.code != null) throw new Error('aider: processo uscito con exit code ' + aiderResult.code);
 
   // Estrae solo la sezione ► ANSWER, scartando banner e blocco THINKING
   let answer = raw;
@@ -1485,6 +2153,10 @@ async function runAider(task, conv, sid, taskId, emit) {
     .replace(/^(Update git|You can skip|Added |Aider v|Main model:|Weak model:|Git repo:|Repo-map:).*$/gm, '')
     .trim();
   if (!answer) throw new Error('aider: nessuna risposta (output: ' + raw.slice(-120) + ')');
+  // Rifiuta le risposte di cortesia: significano che il task non e' arrivato al modello
+  if (/non ho (ancora )?(file|istruzioni)|non hai (ancora )?aggiunto file|SEARCH\/REPLACE block|per proporre modifiche|ho ricevuto (le )?istruzioni|ho ricevuto il contesto|quando condividerai|non ho nulla da fare|attend[o] (tue )?istruzioni/i.test(answer)) {
+    throw new Error('aider: risposta di cortesia senza lavoro (task non eseguito)');
+  }
   if (!streamedUpTo) emit('token', { taskId, delta: answer });
   return answer;
 }
@@ -1497,10 +2169,11 @@ async function runHermes(task, conv, sid, taskId, emit) {
   const prompt = prefix ? prefix + '\n\nTask attuale: ' + task : task;
 
   let full = '';
-  await spawnStream('hermes', ['-z', prompt, '--provider', 'nvidia', '--model', NEMOTRON_MODEL, '--cli'],
+  const hermesResult = await spawnStream('hermes', ['-z', prompt, '--provider', 'nvidia', '--model', NEMOTRON_MODEL, '--cli'],
     { cwd: conv.workdir, env: { NVIDIA_API_KEY: NVIDIA_KEY, PYTHONUNBUFFERED: '1' } },
     { onChunk: s => { full += s; emit('token', { taskId, delta: s }); } }
   );
+  if (hermesResult.code !== 0 && hermesResult.code != null) throw new Error('hermes: processo uscito con exit code ' + hermesResult.code);
   if (!full.trim()) throw new Error('hermes: output vuoto');
   return full.trim();
 }
@@ -1568,17 +2241,38 @@ async function nvidiaStream(model, messages, onDelta) {
   };
 
   const state = { gotDelta: false };
+  if (!breakerAllow(nvidiaBreaker)) throw breakerOpenError(nvidiaBreaker);
+
+  let lastErr;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       return await request(state);
     } catch (e) {
+      lastErr = e;
       if (attempt === 0 && e && e.retryable && !state.gotDelta) {
         await new Promise(res => setTimeout(res, nvidiaRetryDelayMs()));
         continue;
       }
-      throw e;
+      break;
     }
   }
+  if (lastErr && isNvidiaRateLimitSignal(lastErr.status, lastErr.message)) breakerRecordFailure(nvidiaBreaker, lastErr);
+  throw lastErr;
+}
+
+// Fallback diretto su API NVIDIA Nemotron (niente harness di editing):
+// per le chat semplici Aider inietta le sue istruzioni SEARCH/REPLACE nella
+// risposta, quindi il fallback deve parlare col modello in modo diretto.
+async function runNemotronDirect(task, conv, sid, taskId, emit) {
+  const messages = [
+    { role: 'system', content: 'Sei LIA, assistente personale. Rispondi sempre in italiano, in modo diretto e concreto.' },
+    ...((conv && conv.messages) || []).slice(-10).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '') })),
+    { role: 'user', content: task }
+  ];
+  let full = '';
+  await nvidiaStream(NEMOTRON_MODEL, messages, d => { full += d; emit('token', { taskId, delta: d }); });
+  if (!full.trim()) throw new Error('nemotron-direct: risposta vuota');
+  return full.trim();
 }
 
 async function runDsh(task, conv, sid, taskId, emit) {
@@ -1590,7 +2284,7 @@ async function runDsh(task, conv, sid, taskId, emit) {
   let args = ['--profile', 'headless', '--json', prompt];
   if (conv.dshSession) args.splice(2, 0, '--session-id', conv.dshSession);
   let finalText = '', rawPlain = '';
-  await spawnStream(DSH_BIN, args, { cwd: conv.workdir, env: { PATH: NODE24_BIN + ':' + process.env.PATH, NVIDIA_API_KEY: NVIDIA_KEY } }, {
+  const dshResult = await spawnStream(DSH_BIN, args, { cwd: conv.workdir, env: { PATH: NODE24_BIN + ':' + process.env.PATH, NVIDIA_API_KEY: NVIDIA_KEY } }, {
     onLine: line => {
       if (!line.trim()) return;
       let j;
@@ -1609,6 +2303,7 @@ async function runDsh(task, conv, sid, taskId, emit) {
       }
     }
   });
+  if (dshResult.code !== 0 && dshResult.code != null) throw new Error('deepseek (dsh): processo uscito con exit code ' + dshResult.code);
   if (!finalText && rawPlain) {
     finalText = rawPlain.replace(/dsh: reasoning:.*?(?=\n\n|$)/gs, '').trim();
   }
@@ -1626,10 +2321,11 @@ async function runClaude(task, conv, sid, taskId, emit) {
   const prompt = buildContextPrefix(conv) ? buildContextPrefix(conv) + '\n\nTask attuale: ' + task : task;
   const args = ['-p', prompt];
   let full = '';
-  const { err } = await spawnStream(bin, args, { cwd: conv.workdir }, {
+  const { err, code } = await spawnStream(bin, args, { cwd: conv.workdir }, {
     onChunk: s => { full += s; emit('token', { taskId, delta: s }); }
   });
   const clean = full.trim();
+  if (code !== 0 && code != null) throw new Error('claude: processo uscito con exit code ' + code);
   if (!clean) {
     if (/unable to connect|connectionrefused|ECONNREFUSED/i.test(full + err)) {
       throw new Error('claude: endpoint locale non raggiungibile (ANTHROPIC_BASE_URL in ~/.claude/settings.json): avvia il router locale configurato o rimuovi il base URL custom');
@@ -1648,10 +2344,11 @@ async function runCodex(task, conv, sid, taskId, emit) {
   const prompt = buildContextPrefix(conv) ? buildContextPrefix(conv) + '\n\nTask attuale: ' + task : task;
   const args = ['exec', '--skip-git-repo-check', prompt];
   let full = '';
-  const { err } = await spawnStream(bin, args, { cwd: conv.workdir }, {
+  const { err, code } = await spawnStream(bin, args, { cwd: conv.workdir }, {
     onChunk: s => { full += s; emit('token', { taskId, delta: s }); }
   });
   const clean = full.trim();
+  if (code !== 0 && code != null) throw new Error('codex: processo uscito con exit code ' + code);
   if (!clean) {
     if (/not logged in|authentication required|login required|please log ?in|not authenticated|unauthorized|codex login/i.test(full + err)) {
       throw new Error('codex: login richiesto (codex login)');
@@ -1667,10 +2364,11 @@ async function runCopilot(task, conv, sid, taskId, emit) {
   const prompt = buildContextPrefix(conv) ? buildContextPrefix(conv) + '\n\nTask attuale: ' + task : task;
   const args = ['-p', prompt, '--allow-all-tools'];
   let full = '';
-  const { err } = await spawnStream(bin, args, { cwd: conv.workdir }, {
+  const { err, code } = await spawnStream(bin, args, { cwd: conv.workdir }, {
     onChunk: s => { full += s; emit('token', { taskId, delta: s }); }
   });
   const clean = full.trim();
+  if (code !== 0 && code != null) throw new Error('copilot: processo uscito con exit code ' + code);
   if (!clean) {
     if (/not logged in|authentication required|login required|please log ?in|not authenticated|unauthorized|copilot login/i.test(full + err)) {
       throw new Error('copilot: login richiesto (copilot login)');
@@ -1678,12 +2376,6 @@ async function runCopilot(task, conv, sid, taskId, emit) {
     throw new Error('copilot: output vuoto');
   }
   return clean;
-}
-
-async function runAntigravity(task, conv, sid, taskId, emit) {
-  const antigravityBin = '/Applications/Antigravity IDE.app/Contents/Resources/app/bin/antigravity-ide';
-  if (!fs.existsSync(antigravityBin)) throw new Error('Antigravity IDE non trovato in ' + antigravityBin);
-  return runCn(task, conv, sid, taskId, emit, 'Antigravity', antigravityBin);
 }
 
 async function runCn(task, conv, sid, taskId, emit, label, ideBin) {
@@ -1697,9 +2389,10 @@ async function runCn(task, conv, sid, taskId, emit, label, ideBin) {
     const args = ['-p', prompt, '--config', cfgPath, '--allow', 'Read', '--allow', 'Write', '--allow', 'Edit'];
     if (/bash|shell|terminale|comando|script/i.test(task)) args.push('--allow', 'Bash');
     let full = '';
-    await spawnStream(CN_BIN, args, { cwd: conv.workdir, env: { PATH: NODE24_BIN + ':' + process.env.PATH, NVIDIA_API_KEY: NVIDIA_KEY, OPENAI_API_KEY: NVIDIA_KEY } }, {
+    const cnResult = await spawnStream(CN_BIN, args, { cwd: conv.workdir, env: { PATH: NODE24_BIN + ':' + process.env.PATH, NVIDIA_API_KEY: NVIDIA_KEY, OPENAI_API_KEY: NVIDIA_KEY } }, {
       onChunk: s => { full += s; emit('token', { taskId, delta: s }); }
     });
+    if (cnResult.code !== 0 && cnResult.code != null) throw new Error(label + ' (cn): processo uscito con exit code ' + cnResult.code);
     const clean = full.trim();
     if (!clean) throw new Error(label + ' (cn): output vuoto');
     return clean;
@@ -1772,7 +2465,8 @@ async function executeTreeTask(task, conv, sid, emit, depth, parentTaskId) {
   } catch { rawResult = ''; }
   let summary = null;
   try { summary = await buildStructuredSummary(taskText, rawResult, harness); } catch { summary = null; }
-  const degraded = !summary;
+  const runnerFailed = !rawResult || !rawResult.trim();
+  const degraded = runnerFailed || !summary;
   if (!summary) summary = null;
   const node = { taskId, task: taskText, harness, depth: currentDepth, summary, degraded, children: [] };
   const actions = planSubtasks(summary, currentDepth);
@@ -1780,7 +2474,8 @@ async function executeTreeTask(task, conv, sid, emit, depth, parentTaskId) {
     const child = await executeTreeTask(action, conv, sid, safeEmit, currentDepth + 1, taskId);
     node.children.push(child);
   }
-  try { safeEmit('tree', { taskId, depth: currentDepth, harness, status: 'done' }); } catch {}
+  if (node.children.some(child => child && child.degraded)) node.degraded = true;
+  try { safeEmit('tree', { taskId, depth: currentDepth, harness, status: node.degraded ? 'degraded' : 'done' }); } catch {}
   return node;
 }
 
@@ -1792,189 +2487,494 @@ app.post('/api/task', async (req, res) => {
   const sid = sessionId || 'default';
   const conv = getSession(sid);
 
-  // Stage 0: interrogazione Chroma (eventi, sessioni, grafo, skill_repo, obsidian) per awareness.
-  let stage0 = null;
-  let stage0Context = '';
-  try {
-    const { routeStage0 } = require('./stage0/router');
-    stage0 = await routeStage0(task.trim());
-    if (stage0 && !stage0.errore) {
-      const fmt = (arr, n = 6) => (arr || []).slice(0, n).map(x => (typeof x === 'string' ? x : (x && (x.testo || x.label || x.nome)) || JSON.stringify(x).slice(0, 120))).join(' | ');
-      const parts = [];
-      if (Array.isArray(stage0.eventi_top) && stage0.eventi_top.length) parts.push('EVENTI SIMILI: ' + fmt(stage0.eventi_top));
-      if (Array.isArray(stage0.sessioni_simili) && stage0.sessioni_simili.length) parts.push('SESSIONI SIMILI: ' + fmt(stage0.sessioni_simili));
-      if (Array.isArray(stage0.grafo_semantico) && stage0.grafo_semantico.length) parts.push('GRAFO: ' + fmt(stage0.grafo_semantico));
-      if (Array.isArray(stage0.skill_repo) && stage0.skill_repo.length) parts.push('SKILL/REPO: ' + fmt(stage0.skill_repo));
-      if (Array.isArray(stage0.obsidian) && stage0.obsidian.length) parts.push('OBSIDIAN: ' + fmt(stage0.obsidian));
-      stage0Context = parts.join('\\n');
-    }
-  } catch (e) {
-    console.error('[stage0] errore:', String((e && e.message) || e).slice(0, 200));
-  }
+  // Genera taskId subito per risposta immediata
+  const taskId = 'task_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
 
-  // MCP evaluation via LangGraph: valuta quali MCP server sono utili per il task.
-  // Eseguito in background (fire-and-forget): non blocca /api/task.
-  // I risultati vengono loggati e salvati per uso futuro.
-  let mcpScelti = [];
-  try {
-    const { evaluateMcpForTask } = require('./langgraph/mcp_select');
-    // Fire and forget: non await, non blocca il flusso principale.
-    evaluateMcpForTask(task.trim()).then((mcpResult) => {
-      if (mcpResult && mcpResult.scelti && mcpResult.scelti.length > 0) {
-        console.log('[mcp_eval] MCP utili per task:', mcpResult.scelti.join(', '));
-      }
-    }).catch((e) => {
-      console.error('[mcp_eval] errore:', String((e && e.message) || e).slice(0, 200));
-    });
-  } catch (e) {
-    console.error('[mcp_eval] errore:', String((e && e.message) || e).slice(0, 200));
-  }
+  // Fallback deterministico: harness di default dal registry
+  const fallbackHarness = 'opencode';
 
-  const d = await decideHarnessAI(task.trim(), conv, stage0Context);
-  const taskId = 'task_' + Date.now();
-
-  const skillNames = (d.skills || []).map(s => s.name);
-  broadcast(sid, 'user', { taskId, text: task.trim() });
-  broadcast(sid, 'harness', {
-    taskId, harness: d.harness, rationale: d.reason,
-    changed: d.changed, inherited: d.inherited, contextLength: d.historyCount, router: d.router,
-    skills: skillNames, mcp: mcpScelti
-  });
-  broadcast(sid, 'skills', {
-    taskId, skills: (d.skills || []).map(s => ({ name: s.name, harness: s.harness })), candidates: d.skillCandidates || 0
-  });
-
+  // Risposta immediata <2s con taskId
   res.json({
-    success: true, taskId, sessionId: sid,
-    recommendedHarness: d.harness, harnessRationale: d.reason,
-    harnessChanged: d.changed, contextInherited: d.inherited, contextLength: d.historyCount,
-    router: d.router, skills: skillNames, skillCandidates: d.skillCandidates || 0,
-    mcp: mcpScelti
+    success: true,
+    taskId,
+    sessionId: sid,
+    recommendedHarness: fallbackHarness,
+    harnessRationale: 'Avvio immediato, decisione in background',
+    harnessChanged: false,
+    contextInherited: conv.messages.length > 0,
+    contextLength: conv.messages.length,
+    router: 'immediate-fallback',
+    skills: [],
+    skillCandidates: 0,
+    mcp: []
   });
 
-  conv.queue = (conv.queue || Promise.resolve()).then(async () => {
-    const emit = (event, data) => broadcast(sid, event, { taskId, ...data });
-    await maybeCompact(conv, emit);
-    emit('context', { tokens: contextTokens(conv), limit: CONTEXT_LIMIT, pct: Math.min(100, Math.round(contextTokens(conv)/CONTEXT_LIMIT*100)), compacted: false, compactions: conv.compactions||0 });
-    conv.messages.push({ role: 'user', content: task.trim(), harness: d.harness });
-    conv.pendingSkills = d.skills || [];
-    let full = '';
-    let stallRetried = false;
-    const hb = setInterval(() => emit('status', { text: d.harness + ' al lavoro\u2026' }), 20000);
-    const runHarness = async (harness, prompt) => {
-      const out = await RUNNERS[harness](prompt, conv, sid, taskId, emit);
-      if (!out || !out.trim()) throw new Error('output vuoto');
-      return out;
-    };
-    const attachSummary = async (harnessUsed) => {
-      try {
-        const summary = await buildStructuredSummary(task.trim(), full, harnessUsed);
-        if (!summary) return null;
-        const lastMsg = conv.messages[conv.messages.length - 1];
-        if (lastMsg && lastMsg.role === 'assistant') lastMsg.summary = summary;
-        emit('summary', { taskId, summary });
-        return summary;
-      } catch { return null; }
-    };
-    const handoffOnSuccess = (harnessUsed, summary) => {
-      try {
-        writeSessionHandoff({ task: task.trim(), harness: harnessUsed, summary });
-      } catch (e) {
-        console.error('[session-handoff] scrittura non riuscita:', String((e && e.message) || e).slice(0, 200));
-      }
-    };
-    let archiveHits = [];
-    try { archiveHits = await searchScriptsArchive(task.trim()); } catch { archiveHits = []; }
-    const archiveText = formatScriptHits(archiveHits);
-    const prevHarness = previousHarness(conv.messages, d.harness);
-    const buildPrompt = () => {
-      const skillText = loadSkillBodies(conv.pendingSkills);
-      const base = NO_RESTART_GUARD + '\n\n' + (skillText ? skillText + '\n\nTASK:\n' + task.trim() : task.trim());
-      let prompt = archiveText ? base + '\n\n' + archiveText : base;
-      if (stage0Context) prompt = 'CONTESTO STAGE 0 (Chroma, memoria LIA):\n' + stage0Context + '\n\n' + prompt;
-      if (shouldInjectHandoff(prevHarness, d.harness)) {
-        const handoff = readLatestSessionHandoff();
-        if (handoff) {
-          const ctx = formatHandoffContext(handoff);
-          if (ctx) prompt = ctx + '\n\n' + prompt;
-        }
-      }
-      return prompt;
-    };
+  // Broadcast evento user immediato
+  conv.runningTaskId = taskId;
+  broadcast(sid, 'user', { taskId, text: task.trim() });
+
+  // Stage 0 + decideHarnessAI in background (fire-and-forget)
+  // Non bloccano la risposta, emettono eventi harness/skills/error quando pronti
+  (async () => {
+    // Coda globale: al massimo LIA_MAX_CONCURRENT_TASKS task attivi insieme.
+    // Lo slot copre decisione + worker e si libera nel finally dell'esecuzione.
+    const releaseTaskSlot = await acquireTaskSlot(taskId, sid, (event, data) => broadcast(sid, event, { taskId, ...data }), req.body && req.body.priority);
+    let stage0Context = '';
+    let stage0Error = null;
+    let mcpScelti = [];
+    let d = null;
+    let decideError = null;
+    let adminDecision = null;
+    // Step Graphify obbligatorio: prima aggiorna il grafo e lo indicizza,
+    // poi Stage 0 puo' interrogarlo. Pipeline unica per ogni task.
+    let graphifyPreTask = null;
+    try { graphifyPreTask = await ensureGraphifyUpdated((event, data) => broadcast(sid, event, { taskId, ...data }), taskId); }
+    catch (e) { console.error('[graphify-pre-task] errore non bloccante:', String((e && e.message) || e).slice(0, 300)); }
+
+    // Stage 0
     try {
-      emit('status', { text: 'avvio agente reale: ' + d.harness });
-      const taskWithSkills = buildPrompt();
-      try {
-        full = await runHarness(d.harness, taskWithSkills);
-      } catch (e1) {
-        const msg1 = String((e1 && e1.message) || e1);
-        if (stallRetried || !isStallError(msg1)) throw e1;
-        stallRetried = true;
-        emit('status', { text: d.harness + ' interrotto (' + msg1.slice(0, 120) + ') \u2192 ritento lo stesso harness con prompt di continuazione' });
-        full = await runHarness(d.harness, STALL_CONTINUE_PREFIX + task.trim());
+      const { routeStage0 } = require('./stage0/router');
+      const stage0 = await withTimeout(routeStage0(task.trim()), 90000, 'stage0');
+      if (stage0 && !stage0.errore) {
+        const fmt = (arr, n = 6) => (arr || []).slice(0, n).map(x => (typeof x === 'string' ? x : (x && (x.testo || x.label || x.nome)) || JSON.stringify(x).slice(0, 120))).join(' | ');
+        const parts = [];
+        if (Array.isArray(stage0.eventi_top) && stage0.eventi_top.length) parts.push('EVENTI SIMILI: ' + fmt(stage0.eventi_top));
+        if (Array.isArray(stage0.sessioni_simili) && stage0.sessioni_simili.length) parts.push('SESSIONI SIMILI: ' + fmt(stage0.sessioni_simili));
+        if (Array.isArray(stage0.grafo_semantico) && stage0.grafo_semantico.length) parts.push('GRAFO: ' + fmt(stage0.grafo_semantico));
+        if (Array.isArray(stage0.skill_repo) && stage0.skill_repo.length) parts.push('SKILL/REPO: ' + fmt(stage0.skill_repo));
+        if (Array.isArray(stage0.obsidian) && stage0.obsidian.length) parts.push('OBSIDIAN: ' + fmt(stage0.obsidian));
+        if (Array.isArray(stage0.instagram) && stage0.instagram.length) parts.push('METODI INSTAGRAM (da Chroma): ' + fmt(stage0.instagram));
+        const stackInfo = stage0.stack_consigliato || stage0.tecnologia_consigliata || stage0.tech_stack;
+        if (stackInfo) parts.push('STACK CONSIGLIATO (LangGraph/Stage0): ' + (typeof stackInfo === 'string' ? stackInfo : (stackInfo.tecnologia || stackInfo.tech || '') + ' - ' + (stackInfo.motivo || stackInfo.reason || '')));
+        if (Array.isArray(mcpScelti) && mcpScelti.length) parts.push('MCP CONSIGLIATI (LangGraph/mcp_eval): ' + mcpScelti.join(', '));
+        stage0Context = parts.join('\\\\n');
       }
-      conv.messages.push({ role: 'assistant', content: full, harness: d.harness });
-      try {
-        for (const b of extractCodeBlocks(full)) {
-          saveToScriptArchive({ task_desc: task.trim(), code: b.code, lang: b.lang, harness: d.harness, entry: '', outcome: 'success', source_task_id: taskId });
-        }
-      } catch {}
-      const summary = await attachSummary(d.harness);
-      handoffOnSuccess(d.harness, summary);
-      persistSession(sid);
-      emit('done', { text: full, harness: d.harness, fallback: false, router: d.router, ...(summary ? { summary } : {}) });
-       try { scheduleIngest('task:' + taskId); } catch {}
-      emit('context', { tokens: contextTokens(conv), limit: CONTEXT_LIMIT, pct: Math.min(100, Math.round(contextTokens(conv)/CONTEXT_LIMIT*100)), compacted: false, compactions: conv.compactions||0 });
     } catch (e) {
-      const msg = String((e && e.message) || e);
-      // Se opencode fallisce per rate limit (tutti i modelli Zen esauriti),
-      // fallback su NVIDIA API via aider (non bloccare il task).
-      if (d.harness === 'opencode' && /tutti i modelli Zen hanno fallito|rate|429|limit/i.test(msg)) {
-        emit('status', { text: 'opencode: tutti i modelli Zen in rate limit \u2192 fallback NVIDIA API (aider)' });
+      stage0Error = String((e && e.message) || e).slice(0, 200);
+      console.error('[stage0] errore:', stage0Error);
+    }
+
+    // MCP evaluation (LangGraph/mcp_eval) - cattura i server scelti per il prompt worker
+    let mcpEvalResult = null;
+    try {
+      const { evaluateMcpForTask } = require('./langgraph/mcp_select');
+      const mcpJudgeLLM = async ({ task: t, candidati }) => {
+        const catalogo = (candidati || []).slice(0, 8).map(c => ({ server: c.server, punteggio: c.punteggio, motivo: c.motivo })).filter(c => c.server);
+        if (!catalogo.length) return { giudizi: [] };
+        const prompt = [
+          'Sei un selettore MCP. Rispondi SOLO JSON valido.',
+          'Task: ' + String(t || '').slice(0, 1200),
+          'Candidati: ' + JSON.stringify(catalogo),
+          'Per ogni server rispondi categoria: necessario|probabile|irrilevante, punteggio 0-1, motivo breve.',
+          'Formato: {"giudizi":[{"server":"nome","categoria":"necessario|probabile|irrilevante","punteggio":0.0,"motivo":"..."}]}'
+        ].join('\n');
         try {
-          const taskWithSkills = buildPrompt();
-          full = await runAider(taskWithSkills, conv, sid, taskId, emit);
-          conv.messages.push({ role: 'assistant', content: full, harness: 'aider' });
-          try {
-            for (const b of extractCodeBlocks(full)) {
-              saveToScriptArchive({ task_desc: task.trim(), code: b.code, lang: b.lang, harness: 'aider', entry: '', outcome: 'success', source_task_id: taskId });
-            }
-          } catch {}
-          const summary = await attachSummary('aider');
-          handoffOnSuccess('aider', summary);
-          persistSession(sid);
-          emit('done', { text: full, harness: 'aider', fallback: true, router: d.router, ...(summary ? { summary } : {}) });
-          try { scheduleIngest('task-fallback-nvidia:' + taskId); } catch {}
-          clearInterval(hb);
-          return;
-        } catch (e2) {
-          emit('error', { message: msg + ' | fallback NVIDIA: ' + String((e2 && e2.message) || e2) });
-          clearInterval(hb);
-          return;
-        }
+          const r = await fetch(NVIDIA_BASE + '/chat/completions', {
+            method: 'POST',
+            headers: { Authorization: 'Bearer ' + NVIDIA_KEY, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: NEMOTRON_MODEL, messages: [{ role: 'user', content: prompt }], max_tokens: 500, temperature: 0, stream: false })
+          });
+          if (!r.ok) return { giudizi: [] };
+          const j = await r.json();
+          const text = String(j?.choices?.[0]?.message?.content || '').trim();
+          const m = text.match(/\{[\s\S]*\}/);
+          if (!m) return { giudizi: [] };
+          const parsed = JSON.parse(m[0]);
+          return { giudizi: Array.isArray(parsed.giudizi) ? parsed.giudizi : [] };
+        } catch { return { giudizi: [] }; }
+      };
+      mcpEvalResult = await withTimeout(evaluateMcpForTask(task.trim(), { judgeLLM: mcpJudgeLLM }), 15000, 'mcp_eval');
+      mcpScelti = (mcpEvalResult && Array.isArray(mcpEvalResult.scelti)) ? mcpEvalResult.scelti : [];
+      const st = mcpEvalResult && mcpEvalResult.stato ? mcpEvalResult.stato : 'ok';
+      if (mcpScelti.length > 0 || (mcpEvalResult && mcpEvalResult.probabili && mcpEvalResult.probabili.length)) {
+        console.log('[mcp_eval] stato=' + st + ' scelti=' + mcpScelti.join(',') + ' probabili=' + ((mcpEvalResult.probabili || []).join(',')));
+      } else {
+        console.log('[mcp_eval] stato=' + st + ' nessun MCP selezionato');
       }
-      if (d.harness === 'opencode') { emit('error', { message: msg }); clearInterval(hb); return; }
-      emit('status', { text: d.harness + ' non disponibile \u2192 fallback OpenCode' });
+    } catch (e) {
+      console.error('[mcp_eval] errore, degrado a keyword+health ridotto:', String((e && e.message) || e).slice(0, 200));
       try {
-        const taskWithSkills = buildPrompt();
-        full = await runOpenCode(taskWithSkills, conv, sid, taskId, emit);
-        conv.messages.push({ role: 'assistant', content: full, harness: 'opencode' });
+        const { evaluateMcpForTask } = require('./langgraph/mcp_select');
+        mcpEvalResult = await withTimeout(evaluateMcpForTask(task.trim(), { judgeLLM: null, healthTimeoutMs: 2500 }), 8000, 'mcp_eval_degraded');
+      } catch (e2) {
+        console.error('[mcp_eval] degradato fallito:', String((e2 && e2.message) || e2).slice(0, 200));
+        mcpEvalResult = { scelti: [], probabili: [], scartati: [], stato: /timeout/i.test(String((e2||e)?.message||e2||e)) ? 'timeout' : 'errorediscovery', valutazioni: [] };
+      }
+      mcpScelti = (mcpEvalResult && Array.isArray(mcpEvalResult.scelti)) ? mcpEvalResult.scelti : [];
+    }
+    if (mcpScelti.length > 0) {
+      const prob = (mcpEvalResult && Array.isArray(mcpEvalResult.probabili) && mcpEvalResult.probabili.length) ? ' MCP PROBABILI: ' + mcpEvalResult.probabili.join(', ') + '.' : '';
+      stage0Context += '\nMCP CONSIGLIATI (LangGraph/mcp_eval, stato=' + (mcpEvalResult?.stato || 'ok') + '): ' + mcpScelti.join(', ') + '.' + prob + ' Se il task richiede informazioni esterne o aggiornate, USA questi strumenti MCP nel worker e cita le fonti: non dichiarare mai di non avere accesso a internet.';
+    }
+
+    // Decide harness + modello (background)
+    // d, decideError, adminDecision già dichiarati all'inizio dell'IIFE
+    // Harness nominato esplicitamente dall'utente: vince su amministratore e fallback.
+    const explicitHarness = (() => { const head = task.trim().slice(0, 300); const pairs = [[/\bclaude code\b/i, 'claude'], [/\bcodex\b/i, 'codex'], [/\bgithub copilot\b|\bcopilot\b/i, 'copilot'], [/\bvs\s?code\b|visual studio code/i, 'vscode'], [/\bopencode\b/i, 'opencode'], [/\baider\b/i, 'aider'], [/\bhermes\b/i, 'hermes'], [/\bdeepseek\b/i, 'deepseek']]; for (const [re, id] of pairs) if (re.test(head)) return id; return null; })();
+    if (explicitHarness) {
+      d = { harness: explicitHarness, skills: [], reason: 'Ambiente nominato esplicitamente dall utente: ' + explicitHarness, router: 'user-explicit', changed: false, inherited: conv.messages.length > 0, historyCount: conv.messages.length, skillCandidates: 0 };
+    }
+    try {
+        if (!explicitHarness) {
+        // Amministratore completo: Nemotron 120B + Karpathy + Muse Code deliberation
+        const stage0Obj = { path: null, requiresApproval: false, motivi: [] };
         try {
-          for (const b of extractCodeBlocks(full)) {
-            saveToScriptArchive({ task_desc: task.trim(), code: b.code, lang: b.lang, harness: 'opencode', entry: '', outcome: 'success', source_task_id: taskId });
+          const { routeStage0 } = require('./stage0/router');
+          const s0 = await withTimeout(routeStage0(task.trim()), 90000, 'stage0-admin');
+          if (s0 && !s0.errore) {
+            stage0Obj.path = s0.path || null;
+            stage0Obj.requiresApproval = s0.requiresApproval || false;
+            stage0Obj.motivi = s0.motivi || [];
           }
         } catch {}
-        const summary = await attachSummary('opencode');
-        handoffOnSuccess('opencode', summary);
-        persistSession(sid);
-        emit('done', { text: full, harness: 'opencode', fallback: true, router: d.router, ...(summary ? { summary } : {}) });
-       try { scheduleIngest('task-fallback:' + taskId); } catch {}
-      } catch (e2) {
-        emit('error', { message: msg + ' | fallback: ' + String((e2 && e2.message) || e2) });
+        // Compattazione contesto amministratore (autonoma a 200K token)
+        await maybeCompactAdmin(conv, (e, d) => { try { broadcast(sid, e, { taskId, ...d }); } catch {} });
+        // Salva decisione admin nel contesto admin separato
+        conv.adminMessages.push({ role: 'user', content: task.trim() });
+        adminDecision = await withTimeout(decidiAmministratore({ task: task.trim(), stage0: stage0Obj }), 90000, 'amministratore');
+        if (adminDecision) {
+          d = {
+            harness: adminDecision.harness || 'opencode',
+            modello_zen: adminDecision.modello_zen,
+            personalita: adminDecision.personalita,
+            personalita_file: adminDecision.personalita_file,
+            skills: adminDecision.skills || [],
+            reason: adminDecision.motivo || 'Amministratore Nemotron 120B + Karpathy',
+            router: 'amministratore-nemotron',
+            changed: false,
+            inherited: conv.messages.length > 0,
+            historyCount: conv.messages.length,
+            skillCandidates: 0
+          };
+          // Salva modello_zen e personalita in conv per il runner
+          conv.adminModelloZen = adminDecision.modello_zen;
+          conv.adminPersonalita = adminDecision.personalita;
+          conv.adminPersonalitaFile = adminDecision.personalita_file;
+          conv.adminMessages.push({ role: 'assistant', content: JSON.stringify(adminDecision).slice(0, 2000), harness: 'amministratore' });
+        }
+        }
+      } catch (e) {
+        decideError = String((e && e.message) || e).slice(0, 200);
+        console.error('[amministratore] errore:', decideError);
       }
+
+    let harness = d?.harness || fallbackHarness;
+    // Guardia di capacita': un harness senza gli strumenti richiesti non deve ricevere il task.
+    const taskTextLow = task.trim();
+    const needsWeb = /ricerca[^.]{0,30}\b(web|internet|online|rete)\b|\b(web|internet|online)\b[^.]{0,25}(ricerca|cerca|search)|cerca[^.]{0,20}(sul web|su internet|in rete)|fai ricerca|ricerca web/i.test(taskTextLow);
+    if (needsWeb && (harness === 'aider' || harness === 'vscode')) {
+      broadcast(sid, 'warning', { taskId, message: 'Guardia capacita: ' + harness + ' non ha strumenti web; il task richiede ricerca internet, assegno opencode (MCP exa/firecrawl disponibili).', fallback: false });
+      harness = 'opencode';
     }
-    clearInterval(hb);
-  });
+    if (harness === 'aider' && !/codice|code\b|refactor|funzion|function|classe|class\b|component|script|repo git|implement|corregg|modifica (il|la) file/i.test(taskTextLow)) {
+      broadcast(sid, 'warning', { taskId, message: 'Guardia capacita: aider riservato a modifiche di codice su git; questo task non e di codice, assegno hermes.', fallback: false });
+      harness = 'hermes';
+    }
+    if (needsWeb) {
+      stage0Context += '\nISTRUZIONE WEB OBBLIGATORIA PER IL WORKER: devi cercare sul web con gli strumenti disponibili (MCP exa/firecrawl in OpenCode) e citare le fonti con URL. Non rispondere che non hai accesso a internet.';
+      if (!mcpScelti.includes('exa')) mcpScelti = [...mcpScelti, 'exa'];
+      if (!mcpScelti.includes('firecrawl')) mcpScelti = [...mcpScelti, 'firecrawl'];
+    }
+    const skillNames = (d?.skills || []).map(s => s.name);
+    const router = d?.router || 'fallback-deterministico';
+
+    // Se Stage 0 o decideHarnessAI hanno fallito: evento errore VISIBILE in UI
+    if (stage0Error || decideError) {
+      const errMsg = stage0Error ? `Stage 0: ${stage0Error}` : `Decide harness: ${decideError}`;
+      broadcast(sid, 'warning', {
+        taskId,
+        message: `Fallback deterministico a ${harness} (${errMsg})`,
+        fallback: true,
+        fallbackHarness: harness
+      });
+    }
+
+    // Broadcast harness + skills (aggiornati con decisione reale o fallback)
+    broadcast(sid, 'harness', {
+      taskId,
+      harness,
+      rationale: d?.reason || `Fallback deterministico: ${harness}`,
+      changed: d?.changed || false,
+      inherited: d?.inherited || conv.messages.length > 0,
+      contextLength: d?.historyCount || conv.messages.length,
+      router,
+      skills: skillNames,
+      mcp: mcpScelti,
+      mcpStato: mcpEvalResult?.stato || (mcpScelti.length ? 'ok' : 'nessunoutile'),
+      mcpProbabili: Array.isArray(mcpEvalResult?.probabili) ? mcpEvalResult.probabili : [],
+      mcpScartati: Array.isArray(mcpEvalResult?.scartati) ? mcpEvalResult.scartati.slice(0, 20) : []
+    });
+    broadcast(sid, 'skills', {
+      taskId,
+      skills: (d?.skills || []).map(s => ({ name: s.name, harness: s.harness })),
+      candidates: d?.skillCandidates || 0
+    });
+
+    // Cattura i valori della decisione per il queue (evita race condition)
+    const finalHarness = harness;
+    const probeDecision = shouldSkipProbe(task.trim(), { harness: finalHarness, model: finalHarness === 'opencode' ? (conv.adminModelloZen || null) : null });
+    if (probeDecision.skip) {
+      const saved = probeDecision.savedOutcome;
+      if (saved && saved.outcome === 'ok') {
+        const full = String(saved.response || '');
+        broadcast(sid, 'status', { taskId, text: 'probe dedup: riusa esito salvato entro 30 min (task: ' + task.trim().slice(0, 80) + ')' });
+        conv.messages.push({ role: 'assistant', content: full, harness: finalHarness });
+        broadcast(sid, 'done', { taskId, text: full, harness: finalHarness, fallback: false, router, dedup: true });
+        releaseTaskSlot();
+        return;
+      }
+      broadcast(sid, 'error', { taskId, message: 'probe dedup: ' + String(probeDecision.reason || 'cooldown attivo') });
+      releaseTaskSlot();
+      return;
+    }
+    const finalSkills = d?.skills || [];
+    const finalRouter = router;
+    const finalStage0Context = stage0Context;
+    const finalMcpScelti = mcpScelti;
+
+    // Ora accoda l'esecuzione reale nel queue della sessione
+    conv.queue = (conv.queue || Promise.resolve()).then(async () => {
+      const usedMcpTools = [];
+      const emit = (event, data) => {
+        if (event === 'tool' && data && data.tool) usedMcpTools.push(String(data.tool));
+        return broadcast(sid, event, { taskId, ...data });
+      };
+      await maybeCompact(conv, emit);
+      emit('context', { tokens: contextTokens(conv), limit: CONTEXT_LIMIT, pct: Math.min(100, Math.round(contextTokens(conv)/CONTEXT_LIMIT*100)), compacted: false, compactions: conv.compactions||0 });
+      conv.messages.push({ role: 'user', content: task.trim(), harness: finalHarness });
+      conv.pendingSkills = finalSkills;
+      let full = '';
+      let stallRetried = false;
+      let verifyRetried = false;
+      const hb = setInterval(() => emit('status', { text: finalHarness + ' al lavoro\u2026' }), 20000);
+      const taskAvviataIl = Date.now();
+      conv.taskAvviataIl = taskAvviataIl;
+      const verifyOutputOrThrow = async () => {
+        const packet = buildTaskPacket({ task: task.trim(), mcpScelti: Array.isArray(finalMcpScelti) ? finalMcpScelti : [] });
+        const esito = await verificationGraph.invoke({ packet, baseDir: TASK_REPO_ROOT, taskId });
+        const sceltiWorker = packet.mcp && Array.isArray(packet.mcp.worker) ? packet.mcp.worker : [];
+        if (sceltiWorker.length) {
+          const accessi = accessiMcpDa(taskAvviataIl);
+          for (const srv of sceltiWorker) {
+            if (!mcpEvidenceRichiesta(task.trim(), srv)) continue;
+            if (!mcpServerUsatoDaAccessi(srv, accessi)) {
+              throw new Error('non verificato: MCP ' + srv + ' richiesto dall evidenza nel task ma mai chiamato via Code Mode/call');
+            }
+          }
+        }
+        emit('verifica', { ...esito.verifica, stato_task: esito.stato_task });
+        if (!esito.verifica.ok && esito.verifica.stato === 'respinta') throw new Error('non verificato: output richiesto assente: ' + esito.verifica.missing.join(', '));
+        return esito.verifica;
+      };
+      const runHarness = async (harness, prompt) => {
+        const out = await RUNNERS[harness](prompt, conv, sid, taskId, emit);
+        if (!out || !out.trim()) throw new Error('output vuoto');
+        await verifyOutputOrThrow();
+        return out;
+      };
+      const attachSummary = async (harnessUsed) => {
+        try {
+          const summary = await buildStructuredSummary(task.trim(), full, harnessUsed);
+          if (!summary) return null;
+          const lastMsg = conv.messages[conv.messages.length - 1];
+          if (lastMsg && lastMsg.role === 'assistant') lastMsg.summary = summary;
+          emit('summary', { taskId, summary });
+          return summary;
+        } catch { return null; }
+      };
+      const handoffOnSuccess = (harnessUsed, summary) => {
+        try {
+          writeSessionHandoff({ task: task.trim(), harness: harnessUsed, summary });
+        } catch (e) {
+          console.error('[session-handoff] scrittura non riuscita:', String((e && e.message) || e).slice(0, 200));
+        }
+      };
+      let archiveHits = [];
+      try { archiveHits = await searchScriptsArchive(task.trim()); } catch { archiveHits = []; }
+      const archiveText = formatScriptHits(archiveHits);
+      const prevHarness = previousHarness(conv.messages, finalHarness);
+      // Contesto Instagram automatico: se il task contiene link/code di post salvati,
+      // recupera i metadati dal DB locale e li inietta nel prompt del modello.
+      let igContext = '';
+      try {
+        const { buildIgContext } = require('./ig_context');
+        igContext = await buildIgContext(task.trim());
+        if (igContext) console.log('[ig_context] iniettato per task', taskId);
+      } catch (e) {
+        console.error('[ig_context] errore:', String((e && e.message) || e).slice(0, 200));
+      }
+      const buildPrompt = async () => {
+        const skillText = loadSkillBodies(conv.pendingSkills);
+        const adminPersonalita = conv.adminPersonalita ? ('PERSONALITA ASSEGNATA DALL\'AMMINISTRATORE (Nemotron 120B + Karpathy):\n' + conv.adminPersonalita + '\n\n') : '';
+        const base = NO_RESTART_GUARD + '\n\n' + adminPersonalita + (skillText ? skillText + '\n\nTASK:\n' + task.trim() : task.trim());
+        let prompt = archiveText ? base + '\n\n' + archiveText : base;
+        if (igContext) prompt = igContext + '\n\n' + prompt;
+        if (finalStage0Context) prompt = 'CONTESTO STAGE 0 (Chroma, memoria LIA):\n' + finalStage0Context + '\n\n' + prompt;
+        try {
+          const criteri = buildAcceptanceCriteria(task.trim());
+          if (criteri.outputs.length) {
+            prompt += '\n\nCRITERI DI ACCETTAZIONE (cancello deterministico, verificati a fine task): la task si chiude solo se questi artefatti esistono davvero, non vuoti e con contenuto plausibile: ' + criteri.outputs.map((o) => o.path).join(', ') + '. Il worker propone la chiusura; il cancello decide sui fatti e, a seguire, l amministrazione giudica la qualita. Se un artefatto manca, la task torna indietro con il motivo.';
+          }
+        } catch {}
+        try {
+          const packet = buildTaskPacket({ task: task.trim(), mcpScelti: Array.isArray(finalMcpScelti) ? finalMcpScelti : [], mcpValutazioni: [] });
+          prompt += '\n\n' + formatTaskPacketForPrompt(packet);
+          prompt += '\n\n' + (await buildDirectivePrompt(packet));
+        } catch {}
+        // B: MCP consigliati da LangGraph/mcp_eval = uso obbligatorio
+        if (Array.isArray(finalMcpScelti) && finalMcpScelti.length) {
+{
+            let nomiTool = '';
+            try {
+              const liste = [];
+              for (const srv of finalMcpScelti.slice(0, 3)) {
+                const r = await listMcpTools(srv).catch(() => null);
+                const nomi = r && Array.isArray(r.tools) ? r.tools.slice(0, 8).map(t => 'tools.' + String(srv).replace(/[^a-zA-Z0-9_]/g, '_') + '.' + t.name) : [];
+                if (nomi.length) liste.push(srv + ': ' + nomi.join(', '));
+              }
+              nomiTool = liste.length ? '\nTool reali disponibili (usa SOLO questi nomi, non inventarne): ' + liste.join(' | ') : '';
+            } catch {}
+            prompt += '\n\nBRIEF INTERROGATIVO (prima di eseguire): risponditi per iscritto a queste domande e allega il mini-tutorial "come si fa questa cosa" con FONTI citate (GitHub/Chroma/web), non con la tua memoria: la richiesta e realizzabile cosi com e? Cosa presuppone di falso o impossibile? Qual e il passo che piu probabilmente fallira? Le affermazioni senza fonte sono ipotesi, non fatti.'
+            const prob = (mcpEvalResult && Array.isArray(mcpEvalResult.probabili) && mcpEvalResult.probabili.length) ? '\nMCP PROBABILI (usa se utile): ' + mcpEvalResult.probabili.join(', ') + '.' : '';
+            prompt += '\n\nMCP OBBLIGATORI (LangGraph, ruolo worker/esecuzione): ' + finalMcpScelti.join(', ') + '.' + prob
+              + '\nVia primaria: Code Mode. URL completo: POST http://127.0.0.1:5000/api/mcp/code-mode con body JSON copiabile: {"script":"return await tools.github.search_repositories({query: \'esempio\'});","servers":[{"name":"github"}],"timeout":30000}'
+              + '\nDentro lo script usa SOLO tools.<server>.<tool> (niente process, niente fetch, niente require).' + nomiTool
+              + '\nNel sommario finale dichiara per ciascun server MCP scelto: usato (quale tool, per cosa) oppure non usato (motivo concreto).'
+              + '\nVerifica tre stati: usato+dichiarato=ok; usato+non dichiarato=warning; dichiarato usato ma nessuna chiamata broker=violazione. Obbligo duro solo su evidenza nel task (es. link figma.com/file per figma, URL/progetto Framer per framer, motion/spring/animazione su repo React per motion).'
+              + '\nATTENZIONE: alcuni server (in particolare github) NON sono tra i tuoi tool nativi: non cercarli nell elenco dei tool, esistono SOLO via Code Mode. Vietato dichiarare un server assente senza una POST reale a /api/mcp/code-mode che lo nomina nei servers.'
+              + '\nFallback: se Code Mode fallisce, POST http://127.0.0.1:5000/api/mcp/call con body {"server":"github","tool":"<nome reale>","args":{}}.';
+          }
+        }
+        // C: stack tecnologico deciso a monte
+        const isBuildTask = /\\b(sito|site|app|frontend|web|pagina|landing|dashboard)\\b/i.test(task.trim());
+        if (isBuildTask) {
+          prompt += '\\n\\nSTACK TECNOLOGICO (vincolo Stage0/LangGraph): per siti/app multi-pagina con componenti riutilizzabili il default consigliato e React (scaffold reale con package.json). Seguilo oppure dichiara nel sommario perche un altro e migliore.';
+        }
+        if (shouldInjectHandoff(prevHarness, finalHarness)) {
+          const handoff = readLatestSessionHandoff();
+          if (handoff) {
+            const ctx = formatHandoffContext(handoff);
+            if (ctx) prompt = ctx + '\n\n' + prompt;
+          }
+        }
+        return prompt;
+      };
+      try {
+        emit('status', { text: 'avvio agente reale: ' + finalHarness });
+        const taskWithSkills = await buildPrompt();
+        try {
+          full = await runHarness(finalHarness, taskWithSkills);
+        } catch (e1) {
+          const msg1 = String((e1 && e1.message) || e1);
+          if (!verifyRetried && msg1.indexOf('non verificato') === 0) {
+            verifyRetried = true;
+            emit('status', { text: 'cancello di verifica: artefatti mancanti o non validi -> correzione mirata (tentativo 2): ' + msg1.slice(0, 200) });
+            // Avvocato del diavolo: elenca le falle (anche esagerate); si rientra
+            // sulla criticita sensata piu grave, una alla volta, non su tutta la task.
+            let bloccoAvvocato = '';
+            try {
+              const { criticaConAvvocato } = require('./devils_advocate');
+              const esitoAvv = await criticaConAvvocato({ task: task.trim(), motiviRespinta: msg1, sommarioWorker: full, taskId });
+              if (esitoAvv.sensate.length) {
+                bloccoAvvocato = '\n\nAVVOCATO DEL DIAVOLO (falle trovate, stipendio virtuale: ' + esitoAvv.punti + ' punti, totale ' + esitoAvv.stipendio_totale + '). Attacca PRIMA questa criticita: ' + esitoAvv.sensate[0].titolo + ' (prova: ' + esitoAvv.sensate[0].prova + ').' + (esitoAvv.sensate.length > 1 ? ' Altre falle da chiudere dopo: ' + esitoAvv.sensate.slice(1).map(c => c.titolo).join('; ') + '.' : '');
+                emit('avvocato', { criticita: esitoAvv.sensate, punti: esitoAvv.punti, stipendio_totale: esitoAvv.stipendio_totale });
+              }
+            } catch (eAvv) { emit('avvocato', { errore: String((eAvv && eAvv.message) || eAvv).slice(0, 200), criticita: [] }); }
+            full = await runHarness(finalHarness, taskWithSkills + '\n\nCORREZIONE OBBLIGATORIA DAL CANCELLO DI VERIFICA: il tentativo precedente NON ha prodotto gli artefatti richiesti (' + msg1.slice(0, 300) + '). Produci ORA esattamente quegli artefatti reali sui percorsi indicati nel task, poi dichiara cosa hai creato. Niente dichiarazioni senza file reali.' + bloccoAvvocato);
+          } else if (stallRetried || !isStallError(msg1)) throw e1;
+          stallRetried = true;
+          emit('status', { text: finalHarness + ' interrotto (' + msg1.slice(0, 120) + ') \u2192 ritento lo stesso harness con prompt di continuazione' });
+          full = await runHarness(finalHarness, STALL_CONTINUE_PREFIX + task.trim());
+        }
+        try { recordProbeOutcome(task.trim(), { harness: finalHarness, model: finalHarness === 'opencode' ? (conv.adminModelloZen || null) : null, ok: true, response: full }); } catch {}
+        conv.messages.push({ role: 'assistant', content: full, harness: finalHarness });
+        try {
+          for (const b of extractCodeBlocks(full)) {
+            saveToScriptArchive({ task_desc: task.trim(), code: b.code, lang: b.lang, harness: finalHarness, entry: '', outcome: 'success', source_task_id: taskId });
+          }
+        } catch {}
+        const summary = await attachSummary(finalHarness);
+        // B: verifica lato server MCP - tre stati (usato+dichiarato, usato+non dichiarato, dichiarato ma nessuna chiamata)
+        // Obbligo duro solo su evidenza nel task (figma link, framer URL/progetto, motion+react/ui).
+        if (Array.isArray(finalMcpScelti) && finalMcpScelti.length) {
+          const summaryText = (summary ? JSON.stringify(summary) : '') + ' ' + String(full || '');
+          const accessi = accessiMcpDa(taskAvviataIl);
+          const v = verificaMcpTreStati({ task: task.trim(), scelti: finalMcpScelti, accessi, testo: summaryText });
+          for (const a of v.avvisi) broadcast(sid, 'warning', { taskId, message: a.messaggio, mcp: a.server, tipo: a.tipo });
+          if (!v.ok) {
+            const msg = v.violazioni.map(x => x.messaggio).join('; ');
+            broadcast(sid, 'warning', { taskId, message: 'Verifica MCP fallita: ' + msg, violazioni: v.violazioni });
+            throw new Error('non verificato: ' + msg);
+          }
+          emit('mcp_verifica', { taskId, dettagli: v.dettagli, avvisi: v.avvisi, violazioni: v.violazioni });
+        }
+        handoffOnSuccess(finalHarness, summary);
+        persistSession(sid);
+        emit('done', { taskId, text: full, harness: finalHarness, fallback: false, router: finalRouter, ...(summary ? { summary } : {}) });
+         try { scheduleIngest('task:' + taskId); } catch {}
+        emit('context', { tokens: contextTokens(conv), limit: CONTEXT_LIMIT, pct: Math.min(100, Math.round(contextTokens(conv)/CONTEXT_LIMIT*100)), compacted: false, compactions: conv.compactions||0 });
+      } catch (e) {
+        const msg = String((e && e.message) || e);
+        // Se opencode fallisce per rate limit (tutti i modelli Zen esauriti),
+        // fallback su NVIDIA API via aider (non bloccare il task).
+        if (finalHarness === 'opencode' && /tutti i modelli (Zen|NVIDIA) hanno fallito|rate|429|limit/i.test(msg)) {
+          emit('status', { text: 'opencode: tutti i modelli Zen in rate limit \u2192 fallback NVIDIA (OpenCode/Nemotron per azioni, Nemotron diretto per chat)' });
+          try {
+            const taskWithSkills = await buildPrompt();
+            // Chat senza azioni sul computer: fallback diretto Nemotron.
+            // Aider e' un editor di codice e sulle chat restituisce le sue
+            // istruzioni interne invece della risposta.
+            full = (!isActionTask(task))
+              ? await runNemotronDirect(task, conv, sid, taskId, emit)
+              : await runOpenCodeNvidiaFallback(taskWithSkills, conv, sid, taskId, emit);
+            await verifyOutputOrThrow();
+            conv.messages.push({ role: 'assistant', content: full, harness: 'aider' });
+            try { recordProbeOutcome(task.trim(), { harness: 'aider', model: null, ok: true, response: full }); } catch {}
+            try {
+              for (const b of extractCodeBlocks(full)) {
+                saveToScriptArchive({ task_desc: task.trim(), code: b.code, lang: b.lang, harness: 'aider', entry: '', outcome: 'success', source_task_id: taskId });
+              }
+            } catch {}
+            const summary = await attachSummary('aider');
+            handoffOnSuccess('aider', summary);
+            persistSession(sid);
+            emit('done', { taskId, text: full, harness: 'aider', fallback: true, originalHarness: finalHarness, router: finalRouter, ...(summary ? { summary } : {}) });
+            try { scheduleIngest('task-fallback-nvidia:' + taskId); } catch {}
+            clearInterval(hb);
+            return;
+          } catch (e2) {
+            emit('error', { taskId, message: msg + ' | fallback NVIDIA: ' + String((e2 && e2.message) || e2) });
+            clearInterval(hb);
+            return;
+          }
+        }
+        if (finalHarness === 'opencode') { emit('error', { taskId, message: msg }); clearInterval(hb); return; }
+        emit('status', { text: finalHarness + ' non disponibile \u2192 fallback OpenCode' });
+        try {
+          const taskWithSkills = await buildPrompt();
+          full = await runOpenCode(taskWithSkills, conv, sid, taskId, emit);
+          await verifyOutputOrThrow();
+          conv.messages.push({ role: 'assistant', content: full, harness: 'opencode' });
+          try { recordProbeOutcome(task.trim(), { harness: 'opencode', model: conv.adminModelloZen || null, ok: true, response: full }); } catch {}
+          try {
+            for (const b of extractCodeBlocks(full)) {
+              saveToScriptArchive({ task_desc: task.trim(), code: b.code, lang: b.lang, harness: 'opencode', entry: '', outcome: 'success', source_task_id: taskId });
+            }
+          } catch {}
+          const summary = await attachSummary('opencode');
+          handoffOnSuccess('opencode', summary);
+          persistSession(sid);
+          emit('done', { taskId, text: full, harness: 'opencode', fallback: true, originalHarness: finalHarness, router: finalRouter, ...(summary ? { summary } : {}) });
+         try { scheduleIngest('task-fallback:' + taskId); } catch {}
+        } catch (e2) {
+          emit('error', { taskId, message: msg + ' | fallback: ' + String((e2 && e2.message) || e2) });
+        }
+      } finally {
+        clearInterval(hb);
+        releaseTaskSlot();
+      }
+    });
+  })();
 });
 
 app.post('/api/task/execute-decision', async (req, res) => {
@@ -2013,10 +3013,18 @@ app.post('/api/task/execute-decision', async (req, res) => {
     });
 
     conv.queue = (conv.queue || Promise.resolve()).then(async () => {
+      conv.taskAvviataIl = Date.now();
       await maybeCompact(conv, emit);
       emit('context', { tokens: contextTokens(conv), limit: CONTEXT_LIMIT, pct: Math.min(100, Math.round(contextTokens(conv)/CONTEXT_LIMIT*100)), compacted: false, compactions: conv.compactions||0 });
       conv.messages.push({ role: 'user', content: task.trim(), harness: decision.harness || 'opencode' });
       conv.pendingSkills = decision.skills || [];
+      const verifyOutputOrThrow = async () => {
+        const packet = buildTaskPacket({ task: task.trim() });
+        const esito = await verificationGraph.invoke({ packet, baseDir: TASK_REPO_ROOT, taskId });
+        emit('verifica', { ...esito.verifica, stato_task: esito.stato_task });
+        if (!esito.verifica.ok && esito.verifica.stato === 'respinta') throw new Error('non verificato: output richiesto assente: ' + esito.verifica.missing.join(', '));
+        return esito.verifica;
+      };
 
       let full = '';
       let modelName = decision.modello_zen;
@@ -2029,9 +3037,11 @@ app.post('/api/task/execute-decision', async (req, res) => {
         const runner = RUNNERS[harnessName] || RUNNERS.opencode;
         const runnerEmit = (event, data) => { try { emit(event, { taskId, ...data }); } catch {} };
         
-        const taskWithSkills = buildPromptForDecision(task.trim(), conv, decision);
+        const taskWithSkills = await buildPromptForDecision(task.trim(), conv, decision);
         
         full = await runner(taskWithSkills, conv, sid, taskId, runnerEmit);
+        if (!full || !full.trim()) throw new Error('output vuoto');
+        await verifyOutputOrThrow();
         
         if (modelName && harnessName === 'opencode' && !fallbackTotale) {
           try {
@@ -2050,7 +3060,7 @@ app.post('/api/task/execute-decision', async (req, res) => {
         const summary = await attachSummary(harnessName);
         handoffOnSuccess(harnessName, summary);
         persistSession(sid);
-        emit('done', { text: full, harness: harnessName, fallback: fallbackTotale, router: 'amministratore', model: modelName, ...(summary ? { summary } : {}) });
+        emit('done', { taskId, text: full, harness: harnessName, fallback: fallbackTotale, router: 'amministratore', model: modelName, ...(summary ? { summary } : {}) });
         try { scheduleIngest('task-admin:' + taskId); } catch {}
         emit('context', { tokens: contextTokens(conv), limit: CONTEXT_LIMIT, pct: Math.min(100, Math.round(contextTokens(conv)/CONTEXT_LIMIT*100)), compacted: false, compactions: conv.compactions||0 });
       } catch (e) {
@@ -2065,11 +3075,14 @@ app.post('/api/task/execute-decision', async (req, res) => {
           }
         }
         
-        if (harnessName === 'opencode' && !fallbackTotale && /tutti i modelli Zen hanno fallito|rate|429|limit/i.test(msg)) {
-          emit('status', { text: 'opencode: tutti i modelli Zen in rate limit → fallback NVIDIA API (aider)' });
+        if (harnessName === 'opencode' && !fallbackTotale && /tutti i modelli (Zen|NVIDIA) hanno fallito|rate|429|limit/i.test(msg)) {
+          emit('status', { text: 'opencode: tutti i modelli Zen in rate limit → fallback NVIDIA (OpenCode/Nemotron per azioni, Nemotron diretto per chat)' });
           try {
-            const taskWithSkills = buildPromptForDecision(task.trim(), conv, { ...decision, harness: 'aider', fallback_totale: true, modello_zen: null });
-            full = await runAider(taskWithSkills, conv, sid, taskId, emit);
+            const taskWithSkills = await buildPromptForDecision(task.trim(), conv, { ...decision, harness: 'aider', fallback_totale: true, modello_zen: null });
+            full = (!isActionTask(task))
+              ? await runNemotronDirect(task, conv, sid, taskId, emit)
+              : await runOpenCodeNvidiaFallback(taskWithSkills, conv, sid, taskId, emit);
+            await verifyOutputOrThrow();
             conv.messages.push({ role: 'assistant', content: full, harness: 'aider' });
             try {
               for (const b of extractCodeBlocks(full)) {
@@ -2079,21 +3092,22 @@ app.post('/api/task/execute-decision', async (req, res) => {
             const summary = await attachSummary('aider');
             handoffOnSuccess('aider', summary);
             persistSession(sid);
-            emit('done', { text: full, harness: 'aider', fallback: true, router: 'amministratore', ...(summary ? { summary } : {}) });
+            emit('done', { taskId, text: full, harness: 'aider', fallback: true, originalHarness: harnessName, router: 'amministratore', ...(summary ? { summary } : {}) });
             try { scheduleIngest('task-admin-fallback-nvidia:' + taskId); } catch {}
             return;
           } catch (e2) {
-            emit('error', { message: msg + ' | fallback NVIDIA: ' + String((e2 && e2.message) || e2) });
+            emit('error', { taskId, message: msg + ' | fallback NVIDIA: ' + String((e2 && e2.message) || e2) });
             return;
           }
         }
         
-        if (harnessName === 'opencode') { emit('error', { message: msg }); return; }
+        if (harnessName === 'opencode') { emit('error', { taskId, message: msg }); return; }
         
         emit('status', { text: harnessName + ' non disponibile → fallback OpenCode' });
         try {
-          const taskWithSkills = buildPromptForDecision(task.trim(), conv, { ...decision, harness: 'opencode', fallback_totale: false });
+          const taskWithSkills = await buildPromptForDecision(task.trim(), conv, { ...decision, harness: 'opencode', fallback_totale: false });
           full = await runOpenCode(taskWithSkills, conv, sid, taskId, emit);
+          await verifyOutputOrThrow();
           conv.messages.push({ role: 'assistant', content: full, harness: 'opencode' });
           try {
             for (const b of extractCodeBlocks(full)) {
@@ -2103,10 +3117,10 @@ app.post('/api/task/execute-decision', async (req, res) => {
           const summary = await attachSummary('opencode');
           handoffOnSuccess('opencode', summary);
           persistSession(sid);
-          emit('done', { text: full, harness: 'opencode', fallback: true, router: 'amministratore', ...(summary ? { summary } : {}) });
+          emit('done', { taskId, text: full, harness: 'opencode', fallback: true, originalHarness: harnessName, router: 'amministratore', ...(summary ? { summary } : {}) });
           try { scheduleIngest('task-admin-fallback:' + taskId); } catch {}
         } catch (e2) {
-          emit('error', { message: msg + ' | fallback: ' + String((e2 && e2.message) || e2) });
+          emit('error', { taskId, message: msg + ' | fallback: ' + String((e2 && e2.message) || e2) });
         }
       }
     });
@@ -2125,6 +3139,69 @@ app.post('/api/stage0/route', (req, res, next) => {
     stage0Handler(req, res, next);
 });
 
+// ---------------------------------------------------------------------------
+// POST /api/embeddings - Proxy verso Ollama /api/embed per embedding semantici
+// ---------------------------------------------------------------------------
+const EMBED_MODEL = process.env.LIA_EMBED_MODEL || 'embeddinggemma-2:740m';
+const OLLAMA_EMBED_URL = 'http://127.0.0.1:11434/api/embed';
+const EMBED_TIMEOUT_MS = parseInt(process.env.LIA_EMBED_TIMEOUT_MS || '15000', 10);
+
+async function embeddingsHandler(req, res) {
+    const input = req.body?.input;
+    const model = req.body?.model || EMBED_MODEL;
+    const keepAlive = req.body?.keep_alive || '30m';
+
+    if (input === undefined || input === null || (!Array.isArray(input) && typeof input !== 'string')) {
+        return res.status(400).json({ error: 'input richiesto: stringa o array di stringhe' });
+    }
+
+    const inputs = Array.isArray(input) ? input : [input];
+    if (inputs.length === 0 || inputs.some(s => typeof s !== 'string' || !s.trim())) {
+        return res.status(400).json({ error: 'input non valido: array non vuoto di stringhe non vuote' });
+    }
+
+    const payload = { model, input: inputs, keep_alive: keepAlive };
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), EMBED_TIMEOUT_MS);
+
+    try {
+        const response = await fetch(OLLAMA_EMBED_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: controller.signal
+        });
+        clearTimeout(timeoutId);
+
+        if (!response.ok) {
+            const errText = await response.text().catch(() => '');
+            return res.status(502).json({
+                error: 'Ollama embeddings fallito',
+                status: response.status,
+                details: errText.slice(0, 500)
+            });
+        }
+
+        const data = await response.json();
+        res.json(data);
+    } catch (e) {
+        clearTimeout(timeoutId);
+        if (e.name === 'AbortError' || e.name === 'TimeoutError') {
+            return res.status(504).json({ error: 'Ollama embeddings timeout', retryable: true });
+        }
+        if (e.code === 'ECONNREFUSED' || e.message?.includes('connect')) {
+            return res.status(503).json({ error: 'Ollama non raggiungibile', retryable: true });
+        }
+        return res.status(500).json({ error: 'Errore interno embeddings', details: String(e).slice(0, 300) });
+    }
+}
+
+app.post('/api/embeddings', (req, res, next) => {
+    inc('embeddings_request');
+    embeddingsHandler(req, res).catch(next);
+});
+
 const langgraphRouter = require('./langgraph');
 const instrumentedLanggraph = require('express').Router();
 instrumentedLanggraph.use((req, res, next) => {
@@ -2134,6 +3211,42 @@ instrumentedLanggraph.use((req, res, next) => {
 });
 instrumentedLanggraph.use('/', langgraphRouter);
 app.use('/api/langgraph', instrumentedLanggraph);
+
+// POST /api/chat/upload — upload file per session (multer, disk storage, 5MB max)
+// Il frontend invia piu' file nel campo `files`; accettiamo anche `file`
+// singolo per i client vecchi.
+const uploadChatFiles = upload.fields([
+  { name: 'files', maxCount: 10 },
+  { name: 'file', maxCount: 1 },
+]);
+app.post('/api/chat/upload', uploadChatFiles, async (req, res) => {
+  try {
+    const groups = Object.values(req.files || {});
+    const files = groups.flat();
+    if (!files.length) return res.status(400).json({ error: 'Nessun file ricevuto' });
+    const uploaded = files.map(f => ({
+      name: f.filename || f.originalname || 'upload',
+      path: f.path,
+      size: f.size
+    }));
+    return res.json({ success: true, uploaded });
+  } catch (e) {
+    console.error('[upload] errore:', String((e && e.message) || e).slice(0, 200));
+    return res.status(500).json({ error: 'Errore upload' });
+  }
+});
+
+// Multer error handler per POST /api/chat/upload:
+// File troppo grandi -> JSON {error} con status 413 invece della pagina HTML con stack.
+app.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'File too large' });
+    }
+    return res.status(400).json({ error: err.message });
+  }
+  next(err);
+});
 
 const harnessRouter = require('./harness').router;
 const instrumentedHarness = require('express').Router();
@@ -2168,7 +3281,7 @@ app.post('/api/task/tree', async (req, res) => {
   conv.queue = queued.catch(() => {});
   try {
     const tree = await queued;
-    return res.json({ success: true, tree });
+    return res.json({ success: !tree.degraded, tree });
   } catch (e) {
     return res.status(500).json({ error: String((e && e.message) || e) });
   }
@@ -2234,13 +3347,70 @@ app.post('/api/loop', async (req, res) => {
 app.get('/api/tasks', (req, res) => {
   const tasks = [];
   for (const [sid, conv] of sessions) {
+    const perTask = new Map();
     for (const e of conv.events) {
-      if (e.event === 'user') tasks.push({ id: e.data.taskId, sessionId: sid, task: e.data.text, status: 'completed' });
+      const tid = e.data && e.data.taskId;
+      if (!tid) continue;
+      if (!perTask.has(tid)) perTask.set(tid, { id: tid, sessionId: sid, task: '', events: [] });
+      const rec = perTask.get(tid);
+      rec.events.push(e);
+      if (e.event === 'user' && e.data.text) rec.task = e.data.text;
+    }
+    for (const rec of perTask.values()) {
+      if (!rec.events.some(e => e.event === 'user')) continue;
+      let derivedStatus = deriveTaskStatus(rec.events);
+      let verificationMissing = null;
+      if (derivedStatus === 'completed' && rec.task) {
+        try {
+          const v = verifyRequestedOutputs(rec.task, null, TASK_REPO_ROOT);
+          if (!v.ok) { derivedStatus = 'unverified'; verificationMissing = v.missing; }
+        } catch {}
+      }
+      // Persistenza esito derivato terminale (unverified) se ancora non registrato per questo taskId.
+      if (derivedStatus === 'unverified') {
+        try {
+          const last = readLastTaskOutcome(rec.id);
+          if (!last || last.stato !== 'unverified') {
+            appendTaskOutcome(buildTaskOutcome({
+              taskId: rec.id, sessionId: rec.sessionId, stato: 'unverified', verificationMissing,
+            }));
+          }
+        } catch {}
+      }
+      tasks.push({ id: rec.id, sessionId: rec.sessionId, task: rec.task, status: derivedStatus, ...(verificationMissing ? { verificationMissing } : {}) });
+    }
+    // Dopo un riavvio gli eventi non ci sono piu' (non persistiti), ma i
+    // messaggi si': ricostruisci la cronologia dalle coppie user/assistant.
+    if (!perTask.size && Array.isArray(conv.messages)) {
+      let current = null;
+      conv.messages.forEach((m, i) => {
+        if (m.role === 'user') {
+          current = {
+            id: 'msg_' + sid + '_' + i,
+            sessionId: sid,
+            task: typeof m.content === 'string' ? m.content : '',
+            status: 'completed',
+            events: []
+          };
+          tasks.push(current);
+        } else if (m.role === 'assistant' && current) {
+          current.status = 'completed';
+        }
+      });
     }
   }
   res.json({ tasks: tasks.reverse() });
 });
 
+app.get('/api/tasks/:id/outcome', (req, res) => {
+  const taskId = req.params.id;
+  if (!taskId) return res.status(400).json({ error: 'task id richiesto' });
+  const outcome = readLastTaskOutcome(taskId);
+  if (!outcome) return res.status(404).json({ error: 'esito non trovato per task ' + taskId, taskId });
+  res.json({ taskId, outcome });
+});
+
+app.get('/api/queue', (req, res) => res.json(liaQueueStatus()));
 app.get('/api/harnesses', (req, res) => res.json({ harnesses: AVAILABLE_HARNESSES }));
 
 app.get('/api/mcp/servers', (req, res) => {
@@ -2258,25 +3428,105 @@ app.post('/api/mcp/call', async (req, res) => {
   if (typeof server !== 'string' || typeof tool !== 'string') {
     return res.status(400).json({ error: 'server and tool are required strings' });
   }
+  registraAccessoMcp('call', { server, tool });
   const result = await mcpCall(server, tool, args);
   res.json(result);
 });
 
 
+const mcpAccessLog = [];
+function registraAccessoMcp(endpoint, dettagli) {
+  mcpAccessLog.push({ ts: Date.now(), endpoint, ...(dettagli || {}) });
+  if (mcpAccessLog.length > 500) mcpAccessLog.splice(0, mcpAccessLog.length - 500);
+}
+function accessiMcpDa(ts) { return mcpAccessLog.filter(a => a.ts >= ts); }
+
+function mcpEvidenceRichiesta(task, server) {
+  const t = String(task || '');
+  const s = String(server || '').toLowerCase();
+  if (s.includes('figma')) return /figma\.com\/(file|design|proto)\//i.test(t);
+  if (s.includes('framer')) return /framer\.com\/|framer\.app\//i.test(t) || /\bprogetto framer\b/i.test(t);
+  if (s.includes('motion')) return /\b(motion|framer-motion|spring|transition|animazione|animate|layoutId|useMotionValue)\b/i.test(t) && /\b(react|vite|next|tsx|jsx|frontend|ui)\b/i.test(t);
+  return false;
+}
+
+function mcpServerUsatoDaAccessi(server, accessi) {
+  const s = String(server || '').toLowerCase();
+  return (accessi || []).some(a => {
+    if (String(a.server || '').toLowerCase() === s) return true;
+    if (Array.isArray(a.servers) && a.servers.some(x => String(x || '').toLowerCase() === s)) return true;
+    return false;
+  });
+}
+
+function mcpDichiarazioneServer(server, testo) {
+  const s = String(server || '').toLowerCase();
+  const t = String(testo || '');
+  const srvEsc = s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const usedRe = new RegExp('(^|[^a-z0-9_])' + srvEsc + '([^\\n]{0,120})(usato|utilizzato|chiamato|ho usato|ho chiamato)', 'i');
+  const notUsedRe = new RegExp('(^|[^a-z0-9_])' + srvEsc + '([^\\n]{0,160})(non usato|non utilizzato|non necessario|non applicabile|non ho usato|motivo|skipped|n\\/a)', 'i');
+  const declaredUsed = usedRe.test(t);
+  const declaredNotUsed = notUsedRe.test(t);
+  if (declaredUsed && !declaredNotUsed) return 'usato';
+  if (declaredNotUsed && !declaredUsed) return 'non_usato';
+  if (declaredUsed && declaredNotUsed) return /non usato|non utilizzato|non necessario|non applicabile|motivo/i.test(t) ? 'non_usato' : 'usato';
+  return 'non_dichiarato';
+}
+
+function verificaMcpTreStati({ task, scelti, accessi, testo }) {
+  const out = { ok: true, violazioni: [], avvisi: [], dettagli: [] };
+  for (const srv of (Array.isArray(scelti) ? scelti : [])) {
+    const usato = mcpServerUsatoDaAccessi(srv, accessi);
+    const dichiarato = mcpDichiarazioneServer(srv, testo);
+    const evidenza = mcpEvidenceRichiesta(task, srv);
+    const dettaglio = { server: srv, usato, dichiarato, evidenza };
+    out.dettagli.push(dettaglio);
+    if (usato && dichiarato === 'usato') continue;
+    if (usato && dichiarato !== 'usato') {
+      out.avvisi.push({ server: srv, tipo: 'usato_non_dichiarato', messaggio: 'MCP ' + srv + ' usato ma non dichiarato esplicitamente nel sommario' });
+      continue;
+    }
+    if (!usato && dichiarato === 'usato') {
+      out.ok = false;
+      out.violazioni.push({ server: srv, tipo: 'dichiarato_non_usato', messaggio: 'Violazione: MCP ' + srv + ' dichiarato usato ma nessuna chiamata registrata nel broker' });
+      continue;
+    }
+    if (!usato && evidenza) {
+      out.ok = false;
+      out.violazioni.push({ server: srv, tipo: 'evidenza_non_soddisfatta', messaggio: 'MCP ' + srv + ' richiesto dall evidenza nel task ma mai chiamato via Code Mode/call' });
+      continue;
+    }
+    if (!usato) {
+      out.avvisi.push({ server: srv, tipo: 'non_usato', messaggio: 'MCP ' + srv + ' selezionato ma non usato' + (dichiarato === 'non_usato' ? ' (motivo dichiarato)' : ' (motivo non dichiarato)') });
+    }
+  }
+  return out;
+}
+
 app.post('/api/mcp/code-mode', async (req, res) => {
+  registraAccessoMcp('code-mode', { servers: Array.isArray(req.body && req.body.servers) ? req.body.servers.map(x => x && x.name) : [] });
   const { script, servers, timeout } = req.body || {};
   if (typeof script !== 'string' || !script.trim()) {
     return res.status(400).json({ error: 'script is required (non-empty string)' });
   }
-  try {
-    const result = await executeCodeMode(script, {
-      servers: Array.isArray(servers) ? servers : undefined,
-      timeout: typeof timeout === 'number' ? timeout : undefined
-    });
-    res.json({ ok: true, result });
-  } catch (e) {
-    res.status(500).json({ ok: false, error: String((e && e.message) || e) });
+  // Policy rate limit GitHub: su segnale 429/rate-limit si dorme 60s e si riprova
+  // (fino a GITHUB_RATE_LIMIT_RETRY_MAX tentativi totali), senza fallire la task.
+  let ultimoErrore = null;
+  for (let tentativo = 1; tentativo <= GITHUB_RATE_LIMIT_RETRY_MAX; tentativo++) {
+    try {
+      const result = await executeCodeMode(script, {
+        servers: Array.isArray(servers) ? servers : undefined,
+        timeout: typeof timeout === 'number' ? timeout : undefined
+      });
+      return res.json({ ok: true, result, tentativi: tentativo });
+    } catch (e) {
+      ultimoErrore = e;
+      const msg = String((e && e.message) || e);
+      if (!isGitHubRateLimitSignal(e && e.status, msg) || tentativo === GITHUB_RATE_LIMIT_RETRY_MAX) break;
+      await sleepMs(GITHUB_RATE_LIMIT_SLEEP_MS);
+    }
   }
+  res.status(500).json({ ok: false, error: String((ultimoErrore && ultimoErrore.message) || ultimoErrore) });
 });
 
 // ---------------------------------------------------------------------------
@@ -2311,14 +3561,26 @@ function warmupEmbeddings() {
   } catch {}
 }
 
+function nvidiaBreakerStatus() {
+  return {
+    state: nvidiaBreaker.state,
+    failures: nvidiaBreaker.failures,
+    openedAt: nvidiaBreaker.openedAt,
+    halfOpen: nvidiaBreaker.state === 'HALF_OPEN',
+  };
+}
+
 if (require.main === module) {
   loadAllSessions();
   app.listen(PORT, '127.0.0.1', () => { console.log('LIA Backend (agenti reali) on port ' + PORT); warmupEmbeddings(); });
 }
 module.exports = {
+  app,
   estimateTokens, validateRouterChoice, shouldCompact, contextTokens, maybeCompact, CONTEXT_LIMIT, resolveSkills, SKILL_BODY_MAX,
-  isRetryableStatus, isStallError,
+  isRetryableStatus, isStallError, isGitHubRateLimitSignal, sleepMs,
+  GITHUB_RATE_LIMIT_PER_MIN, GITHUB_CODE_MODE_BATCH_MAX, GITHUB_RATE_LIMIT_RETRY_MAX, GITHUB_RATE_LIMIT_SLEEP_MS, GITHUB_RATE_LIMIT_POLICY_IT,
   NVIDIA_RESPONSE_TIMEOUT_MS, NVIDIA_RETRY_BASE_MS, NVIDIA_RETRY_JITTER_MS,
+  NVIDIA_CB_WINDOW_MS, NVIDIA_CB_THRESHOLD, NVIDIA_CB_COOLDOWN_MS,
   RUNNER_TIMEOUT_MS, SPAWN_IDLE_TIMEOUT_MS, STALL_CONTINUE_PREFIX,
   SUMMARY_MAX_TOKENS, parseStructuredSummary, validateStructuredSummary, buildStructuredSummary,
   extractCodeBlocks, formatScriptHits, searchScriptsArchive, searchSkillsAsync, runPyJson, NO_RESTART_GUARD, SEARCH_CACHE_TTL_MS, saveToScriptArchive,
@@ -2326,7 +3588,10 @@ module.exports = {
   redactSecrets, sessionHandoffSlug, sessionHandoffMarkdown, writeSessionHandoff, SESSION_HANDOFF_DIR,
   serializeSession, restoreSessionData, persistSession, loadAllSessions, SESSIONS_DIR,
   sessions, getSession,
+  OUTCOMES_FILE, appendTaskOutcome, readLastTaskOutcome, buildTaskOutcome,
   parseSessionHandoff, readLatestSessionHandoff, shouldInjectHandoff, formatHandoffContext, previousHarness,
   loadMcpRegistry, listMcpServers, listMcpTools, mcpCall, executeCodeMode,
-  HARNESS_REGISTRY, HARNESS_IDS, VALID_HARNESSES, RUNNERS, AVAILABLE_HARNESSES
+  ensureGraphifyUpdated, graphifyStats, GRAPHIFY_GRAPH, liaQueueStatus, acquireTaskSlot, LIA_MAX_CONCURRENT_TASKS,
+  HARNESS_REGISTRY, HARNESS_IDS, VALID_HARNESSES, RUNNERS, AVAILABLE_HARNESSES,
+  nvidiaBreakerStatus,
 };

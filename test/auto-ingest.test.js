@@ -16,7 +16,7 @@ function loadModule(debounceOverride) {
   return mod;
 }
 
-test('auto_ingest: default 5min e i tre ingest corretti', () => {
+test('auto_ingest: default 5min e i quattro ingest corretti', () => {
   const mod = loadModule();
   const st = mod.getState();
   assert.equal(st.debounceMs, 300000);
@@ -25,6 +25,7 @@ test('auto_ingest: default 5min e i tre ingest corretti', () => {
   assert.deepEqual(st.scripts, [
     'tools/session_loop.py',
     'database_vault/ingest_grafo.py',
+    'database_vault/ingest_graphify.py',
     'database_vault/ingest_skill_repo.py',
   ]);
 });

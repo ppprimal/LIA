@@ -1,0 +1,8 @@
+frontend/backup_cycle_*/
+frontend/backup_*/
+frontend/src/*.bak*
+**/*.bak*
+.trash/
+graphify-out/
+node_modules/
+frontend/backup_pre_*/

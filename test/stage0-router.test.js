@@ -71,32 +71,31 @@ describe('computeEmpiricalProbability', () => {
 });
 
 describe('choosePath', () => {
-  it('returns fast when probabilita >= 0.7 and n >= 8', () => {
+  it('pipeline unica: path unico e nessun gate con alta probabilita', () => {
     const result = choosePath({ probabilita: 0.8, n: 10 });
-    assert.strictEqual(result.path, 'fast');
+    assert.strictEqual(result.path, 'unico');
     assert.strictEqual(result.requiresApproval, false);
-    assert.ok(result.motivi.includes('hit-rate >= 0.7 con N >= 8'));
-  });
-
-  it('returns deep when probabilita < 0.7', () => {
-    const result = choosePath({ probabilita: 0.5, n: 10 });
-    assert.strictEqual(result.path, 'deep');
-    assert.strictEqual(result.requiresApproval, true);
     assert.ok(result.motivi.some(m => m.includes('hit-rate')));
   });
 
-  it('returns deep when probabilita is null', () => {
-    const result = choosePath({ probabilita: null, n: 5 });
-    assert.strictEqual(result.path, 'deep');
-    assert.strictEqual(result.requiresApproval, true);
-    assert.ok(result.motivi.some(m => m.includes('N < 8')));
+  it('pipeline unica: path unico e nessun gate con bassa probabilita', () => {
+    const result = choosePath({ probabilita: 0.5, n: 10 });
+    assert.strictEqual(result.path, 'unico');
+    assert.strictEqual(result.requiresApproval, false);
+    assert.ok(result.motivi.some(m => m.includes('hit-rate')));
   });
 
-  it('returns deep when n < 8', () => {
+  it('pipeline unica: path unico quando probabilita null', () => {
+    const result = choosePath({ probabilita: null, n: 5 });
+    assert.strictEqual(result.path, 'unico');
+    assert.strictEqual(result.requiresApproval, false);
+    assert.ok(result.motivi.some(m => m.includes('probabilita')));
+  });
+
+  it('pipeline unica: path unico quando n < 8', () => {
     const result = choosePath({ probabilita: 0.9, n: 5 });
-    assert.strictEqual(result.path, 'deep');
-    assert.strictEqual(result.requiresApproval, true);
-    assert.ok(result.motivi.some(m => m.includes('N=')));
+    assert.strictEqual(result.path, 'unico');
+    assert.strictEqual(result.requiresApproval, false);
   });
 
   it('includes rischi in motivi', () => {
@@ -189,14 +188,14 @@ describe('routeStage0 (integration, mocked bridge)', () => {
     assert.ok('path' in result);
     assert.ok('motivi' in result);
     assert.ok(Array.isArray(result.harness_suggeriti));
-    assert.ok(['fast', 'deep'].includes(result.path));
+    assert.strictEqual(result.path, 'unico');
     assert.ok(typeof result.requiresApproval === 'boolean');
   });
 
   it('handles empty prompt', async () => {
     const result = await routeStage0('');
-    assert.strictEqual(result.requiresApproval, true);
-    assert.strictEqual(result.path, 'deep');
+    assert.strictEqual(result.requiresApproval, false);
+    assert.strictEqual(result.path, 'unico');
     assert.ok(result.motivi.includes('prompt vuoto'));
   });
 

@@ -9,4 +9,7 @@ __pycache__/
 *.log
 .DS_Store
 database_sessions/
-graphify-out/
+graphify-out/.backups/
+tools/ig_keeper/tmp/
+tmp/
+database_vault/chroma_interno/chroma.sqlite3

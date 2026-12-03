@@ -11,6 +11,8 @@ const ROUTER_PATH = path.join(ROOT, 'backend', 'stage0', 'router.js');
 const AUTO_INGEST_PATH = path.join(ROOT, 'backend', 'auto_ingest.js');
 const EXPRESS_PATH = require.resolve('express');
 
+process.env.LIA_GRAPHIFY_PRE_TASK = '0';
+
 const MARKERS = {
   evento: 'EVT_STAGE0_INTEGRATION_9F3A',
   sessione: 'SES_STAGE0_INTEGRATION_7B21',

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Grafi LangGraph LIA — Vista Grafica</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: #0b0e14; color: #e8eaf2; padding: 24px; }
+  header { margin-bottom: 18px; }
+  h1 { font-size: 20px; margin-bottom: 6px; letter-spacing: -0.2px; }
+  p.sub { font-size: 13px; color: #9aa3b8; }
+  .wrap { display: flex; gap: 26px; flex-wrap: wrap; align-items: flex-start; justify-content: center; }
+  .panel { background: #141823; border: 1px solid #262d3e; border-radius: 12px; padding: 16px; min-width: 420px; max-width: 640px; }
+  .panel h2 { font-size: 15px; margin-bottom: 10px; color: #7ee8fa; border-bottom: 1px solid #262d3e; padding-bottom: 6px; }
+  .panel p.note { font-size: 12px; color: #9aa3b8; margin-top: 10px; }
+  svg { width: 100%; height: 220px; display: block; background: #0f121a; border-radius: 8px; overflow: visible; }
+  .node { cursor: default; }
+  .node rect { fill: #1c2333; stroke: #4f5c7a; stroke-width: 1.5px; rx: 8px; ry: 8px; }
+  .node text { fill: #e8eaf2; font-size: 12.5px; font-weight: 600; pointer-events: none; user-select: none; }
+  .node.start rect, .node.end rect { fill: #112a2a; stroke: #2dd4bf; }
+  .node.start text, .node.end text { fill: #2dd4bf; }
+  .edge path { fill: none; stroke: #4f5c7a; stroke-width: 2px; stroke-linecap: round; marker-end: url(#arrow); }
+  .edge.start path { stroke: #2dd4bf; stroke-width: 2.5px; }
+  .legend { margin-top: 14px; font-size: 12px; color: #9aa3b8; display: flex; gap: 16px; flex-wrap: wrap; }
+  .legend span { display: flex; align-items: center; gap: 6px; }
+  .chip { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .chip.dec { background: #4f5c7a; }
+  .chip.ver { background: #7ee8fa; color: #0b0e14; font-size: 10px; font-weight: 700; padding: 1px 4px; border-radius: 4px; }
+  .chip.startend { background: #2dd4bf; }
+  a { color: #7ee8fa; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  a:hover { color: #a5f3fc; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Grafi LangGraph LIA — Vista Grafica per l'Umano</h1>
+  <p class="sub">Nodi e archi estratti da <code>backend/langgraph/decision_graph.js</code> e <code>backend/langgraph/verification_graph.js</code> — pagina autonoma, senza rete, senza LangSmith, senza server.</p>
+</header>
+
+<div class="wrap">
+  <div class="panel">
+    <h2>Grafo decisionale — decision_graph.js</h2>
+    <svg id="svgDecision" viewBox="0 0 760 200" preserveAspectRatio="xMidYMid meet"></svg>
+    <p class="note">Nodi: stage0 &rarr; mcp_evaluation &rarr; admin &rarr; route &rarr; END (START incluso). Topologia fissa dal codice sorgente.</p>
+  </div>
+
+  <div class="panel">
+    <h2>Grafo di verifica — verification_graph.js</h2>
+    <svg id="svgVerification" viewBox="0 0 760 200" preserveAspectRatio="xMidYMid meet"></svg>
+    <p class="note">Nodo singolo: verifica_esito. L'amministrazione cambia i dati (packet), non nodi/archi.</p>
+  </div>
+</div>
+
+<div class="legend">
+  <span><span class="chip startend"></span> START / END</span>
+  <span><span class="chip dec"></span> decision_graph.js</span>
+  <span><span class="chip ver">V</span> verification_graph.js</span>
+</div>
+
+<script>
+(function () {
+  const NS = 'http://www.w3.org/2000/svg';
+
+  function defs(svg) {
+    const d = document.createElementNS(NS, 'defs');
+    const m = document.createElementNS(NS, 'marker');
+    m.setAttribute('id', 'arrow');
+    m.setAttribute('viewBox', '0 0 10 10');
+    m.setAttribute('refX', '9');
+    m.setAttribute('refY', '5');
+    m.setAttribute('markerWidth', '7');
+    m.setAttribute('markerHeight', '7');
+    m.setAttribute('orient', 'auto-start-reverse');
+    const p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', 'M 0 0 L 10 5 L 0 10 z');
+    p.setAttribute('fill', '#4f5c7a');
+    m.appendChild(p);
+    d.appendChild(m);
+    svg.appendChild(d);
+  }
+
+  function addDefsOnce(svg) {
+    if (svg.querySelector('defs')) return;
+    defs(svg);
+  }
+
+  function node(group, x, y, label, kind) {
+    const g = document.createElementNS(NS, 'g');
+    g.setAttribute('class', 'node ' + kind);
+    g.setAttribute('transform', 'translate(' + (x - 60) + ',' + (y - 18) + ')');
+    const r = document.createElementNS(NS, 'rect');
+    r.setAttribute('width', '120');
+    r.setAttribute('height', '36');
+    g.appendChild(r);
+    const t = document.createElementNS(NS, 'text');
+    t.setAttribute('x', '60');
+    t.setAttribute('y', '21');
+    t.setAttribute('text-anchor', 'middle');
+    t.setAttribute('dominant-baseline', 'middle');
+    t.textContent = label;
+    g.appendChild(t);
+    group.appendChild(g);
+    return { x, y };
+  }
+
+  function edge(group, x1, y1, x2, y2, kind) {
+    const p = document.createElementNS(NS, 'path');
+    const dx = x2 - x1, dy = y2 - y1;
+    const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+    const nx = dx / dist, ny = dy / dist;
+    const pad = 64;
+    const sx = x1 + nx * pad, sy = y1 + ny * pad;
+    const ex = x2 - nx * pad, ey = y2 - ny * pad;
+    let d;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      const cp = 60;
+      d = 'M ' + sx + ' ' + sy + ' C ' + (sx + cp) + ' ' + sy + ' ' + (ex - cp) + ' ' + ey + ' ' + ex + ' ' + ey;
+    } else {
+      d = 'M ' + sx + ' ' + sy + ' L ' + ex + ' ' + ey;
+    }
+    p.setAttribute('d', d);
+    p.setAttribute('class', 'edge ' + kind);
+    group.appendChild(p);
+  }
+
+  function draw(svgId, nodes, edges, kind) {
+    const svg = document.getElementById(svgId);
+    if (!svg) return;
+    addDefsOnce(svg);
+    while (svg.children.length > (svg.querySelector('defs') ? 1 : 0)) {
+      if (!svg.children[0] || svg.children[0].tagName === 'defs') break;
+      svg.removeChild(svg.children[0]);
+    }
+    const g = document.createElementNS(NS, 'g');
+    svg.appendChild(g);
+    const pos = {};
+    nodes.forEach(function (n) { pos[n.id] = node(g, n.x, n.y, n.label, n.kind || kind); });
+    edges.forEach(function (e) {
+      const a = pos[e.from], b = pos[e.to];
+      if (a && b) edge(g, a.x, a.y, b.x, b.y, e.kind || kind);
+    });
+  }
+
+  const Y = 100;
+  const gap = 170;
+
+  draw('svgDecision', [
+    { id: 'START', x: 70, y: Y, label: 'START', kind: 'startend' },
+    { id: 'stage0', x: 70 + gap, y: Y, label: 'stage0' },
+    { id: 'mcp_evaluation', x: 70 + 2 * gap, y: Y, label: 'mcp_evaluation' },
+    { id: 'admin', x: 70 + 3 * gap, y: Y, label: 'admin' },
+    { id: 'route', x: 70 + 4 * gap, y: Y, label: 'route' },
+    { id: 'END', x: 70 + 5 * gap, y: Y, label: 'END', kind: 'startend' }
+  ], [
+    { from: 'START', to: 'stage0' },
+    { from: 'stage0', to: 'mcp_evaluation' },
+    { from: 'mcp_evaluation', to: 'admin' },
+    { from: 'admin', to: 'route' },
+    { from: 'route', to: 'END' }
+  ], 'dec');
+
+  draw('svgVerification', [
+    { id: 'START', x: 260, y: Y, label: 'START', kind: 'startend' },
+    { id: 'verifica_esito', x: 260 + gap, y: Y, label: 'verifica_esito', kind: 'ver' },
+    { id: 'END', x: 260 + 2 * gap, y: Y, label: 'END', kind: 'startend' }
+  ], [
+    { from: 'START', to: 'verifica_esito' },
+    { from: 'verifica_esito', to: 'END' }
+  ], 'ver');
+})();
+</script>
+</body>
+</html>

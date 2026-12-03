@@ -1,11 +1,14 @@
 const express = require('express');
 const { createDecisionGraph } = require('./decision_graph');
-const { Command } = require('@langchain/langgraph');
 const { routeStage0 } = require('../stage0/router');
 const { evaluateMcpForTask, defaultJudge } = require('./mcp_select');
 
 const router = express.Router();
-const decisionGraph = createDecisionGraph({ routeStage0, evaluateMcp: defaultJudge });
+const decisionGraph = createDecisionGraph({
+    routeStage0,
+    evaluateMcp: defaultJudge,
+    evaluateMcpForTask: (task) => evaluateMcpForTask(task, { judge: defaultJudge, ruolo: 'worker' })
+});
 
 function validatePrompt(prompt) {
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
@@ -34,19 +37,6 @@ router.post('/run', async (req, res) => {
     try {
         const result = await decisionGraph.invoke({ prompt: prompt.trim(), threadId: tid }, config);
 
-        if (result.__interrupt__ && result.__interrupt__.length > 0) {
-            const interruptData = result.__interrupt__[0].value;
-            return res.json({
-                status: 'awaiting_approval',
-                threadId: tid,
-                decision: interruptData.decision,
-                motivi: interruptData.motivi,
-                prompt: interruptData.prompt,
-                mcp_scelti: interruptData.mcp_scelti,
-                amministratore: interruptData.amministratore
-            });
-        }
-
         return res.json({
             status: result.status,
             threadId: tid,
@@ -63,49 +53,6 @@ router.post('/run', async (req, res) => {
     }
 });
 
-router.post('/resume', async (req, res) => {
-    const { threadId, approved } = req.body || {};
-    if (!threadId || typeof threadId !== 'string') {
-        return res.status(400).json({ error: 'threadId richiesto' });
-    }
-    if (typeof approved !== 'boolean') {
-        return res.status(400).json({ error: 'approved deve essere boolean' });
-    }
-
-    const config = { configurable: { thread_id: threadId } };
-
-    try {
-        const result = await decisionGraph.invoke(new Command({ resume: approved }), config);
-
-        if (result.__interrupt__ && result.__interrupt__.length > 0) {
-            const interruptData = result.__interrupt__[0].value;
-            return res.json({
-                status: 'awaiting_approval',
-                threadId,
-                decision: interruptData.decision,
-                motivi: interruptData.motivi,
-                prompt: interruptData.prompt,
-                mcp_scelti: interruptData.mcp_scelti,
-                amministratore: interruptData.amministratore
-            });
-        }
-
-        return res.json({
-            status: result.status,
-            threadId,
-            decision: result.decision,
-            motivi: result.motivi,
-            approved: result.approved,
-            execution: result.execution,
-            mcp_scelti: result.mcp_scelti,
-            amministratore: result.amministratore
-        });
-    } catch (err) {
-        console.error('[langgraph] /resume error:', String((err && err.message) || err).slice(0, 200));
-        return res.status(500).json({ error: 'errore interno', status: 'error' });
-    }
-});
-
 router.post('/mcp-evaluate', async (req, res) => {
     const { prompt } = req.body || {};
     const validation = validatePrompt(prompt);
@@ -117,7 +64,10 @@ router.post('/mcp-evaluate', async (req, res) => {
         const result = await evaluateMcpForTask(prompt.trim(), { judge: defaultJudge });
         return res.json({
             valutati: result.valutati,
+            totale_server: result.totale_server,
             scelti: result.scelti,
+            parziale: result.parziale,
+            tempo_ms: result.tempo_ms,
             valutazioni: result.valutazioni
         });
     } catch (err) {

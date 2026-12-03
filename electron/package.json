@@ -1,0 +1,13 @@
+{
+  "name": "LIA",
+  "productName": "LIA",
+  "version": "1.0.0",
+  "description": "LIA — Agent Orchestrator (desktop Electron)",
+  "main": "main.js",
+  "author": "LIA",
+  "scripts": {
+    "start": "electron main.js",
+    "dev": "electron main.js"
+  },
+  "bin": "lia"
+}

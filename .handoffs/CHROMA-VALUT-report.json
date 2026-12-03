@@ -1,0 +1,297 @@
+{
+  "modello_embedding": "embeddinggemma-2:740m",
+  "k": 3,
+  "totale_domande": 10,
+  "hit_top3": 9,
+  "recall_at_3_pct": 90.0,
+  "errori": 0,
+  "totale_secondi": 1.05,
+  "collezioni_valutate": [
+    "lia_sessions",
+    "skills",
+    "lia_scripts"
+  ],
+  "vault_principale": "NON_DISPONIBILE (copia locale danneggiata / drive OMEGA non raggiungibile)",
+  "risultati": [
+    {
+      "id": "V-01",
+      "collezione": "skills",
+      "domanda": "gestire errori come valori con Either e TaskEither senza try/catch in fp-ts",
+      "atteso": "fp-errors",
+      "fonte": "skill fp-errors (database_skills)",
+      "hit": false,
+      "hit_posizione": null,
+      "hit_distanza": null,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.3757,
+          "documento": "fp-taskeither-ref\nQuick reference for TaskEither. Use when user needs async error handling, API calls, or Promise-based operations that can fail.\n# TaskEither Q"
+        },
+        {
+          "pos": 2,
+          "distanza": 0.3839,
+          "documento": "fp-either-ref\nQuick reference for Either type. Use when user needs error handling, validation, or operations that can fail with typed errors.\n# Either Quick Ref"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.3927,
+          "documento": "fp-refactor\nComprehensive guide for refactoring imperative TypeScript code to fp-ts functional patterns\n# Refactoring Imperative Code to fp-ts\n\nThis skill provi"
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-02",
+      "collezione": "skills",
+      "domanda": "convenzioni ader per stile codice, type hints, testing, documentazione CONVENTIONS.md",
+      "atteso": "aider-conventions",
+      "fonte": "skill aider-conventions (database_skills)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.3674,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.3674,
+          "documento": "aider-conventions\nCommunity conventions for aider AI pair programming. Use when guiding aider to follow coding style, library preferences, type hints, testing, "
+        },
+        {
+          "pos": 2,
+          "distanza": 0.4961,
+          "documento": "tdd\nThe ONLY skill for test-driven development. Use when writing new features, fixing bugs, or refactoring code. Enforces TDD with 80%+ coverage across unit, in"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.527,
+          "documento": "test-driven-development\nDrives development with tests using the red-green-refactor loop. Use when implementing any logic, fixing any bug, or changing any behavi"
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-03",
+      "collezione": "skills",
+      "domanda": "generare descrizione strutturata PR analizzando cronologia commit con uso minimo di token",
+      "atteso": "git-pr-review",
+      "fonte": "skill git-pr-review (database_skills)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.3487,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.3487,
+          "documento": "git-pr-review\nGenerate a concise and structured PR description from commit history with minimal token usage\n## Objective\n\nCreate a clean, objective pull request"
+        },
+        {
+          "pos": 2,
+          "distanza": 0.4091,
+          "documento": "pr-writer\nCreate pull requests following Sentry's engineering practices.\n# PR Writer\n\nCreate pull requests following Sentry's engineering practices.\n\n**Requires"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.4356,
+          "documento": "git-pr-workflows-pr-enhance\nYou are a PR optimization expert specializing in creating high-quality pull requests that facilitate efficient code reviews. Generat"
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-04",
+      "collezione": "lia_sessions",
+      "domanda": "ottimizzare performance CSS frontend rimuovendo transition:all generica su .stop-dot",
+      "atteso": "code2care/c2.css",
+      "fonte": "sessione frontend CSS performance (lia_sessions)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.1743,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.1743,
+          "documento": "Ottimizzare performance CSS frontend rimuovendo transition:all generica\nTrovato repo code2care/c2.css, sostituito transition:all .2s ease su .stop-dot con trans"
+        },
+        {
+          "pos": 2,
+          "distanza": 0.3312,
+          "documento": "Rimuovere anti-pattern prefers-reduced-motion con selettore universale per performance CSS\nRimosso blocco consolidato con selettore universale *, *::before, *::"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.3317,
+          "documento": "Ottimizzare performance frontend rimuovendo CSS duplicato\nRimosso blocco CSS duplicato .anim-btn-fill (~20 righe, linee 2392-2420 duplicate di 1505-1534), ispir"
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-05",
+      "collezione": "lia_sessions",
+      "domanda": "estrarre intenzioni utente CORA da record sessioni rispondendo solo array JSON",
+      "atteso": "intenzioni",
+      "fonte": "sessione extract CORA intentions (lia_sessions)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.1838,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.1838,
+          "documento": "Estrarre le intenzioni utente dai record CORA (visione, funzionamento, direttive, funzionalità, anti)\nSessione di estrazione intenzioni con 2 messaggi. L'output"
+        },
+        {
+          "pos": 2,
+          "distanza": 0.1915,
+          "documento": "Estrarre intenzioni utente su CORA da record sessioni OpenCode producendo array JSON con campi strutturati.\nSessione completata con 2 messaggi, nessun tool, fin"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.1977,
+          "documento": "Estrarre intenzioni utente su CORA da record sessioni OpenCode (visione, funzionamento, direttive, funzionalità, anti) in solo JSON.\nSessione completata con 2 m"
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-06",
+      "collezione": "lia_sessions",
+      "domanda": "cercare repository GitHub su langgraph per orchestrazione agenti e analizzare i migliori",
+      "atteso": "langgraph",
+      "fonte": "sessione langgraph GitHub (lia_sessions)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.1367,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.1367,
+          "documento": "Cercare repository GitHub su langgraph per orchestrazione agenti e analizzare i migliori\nSolo pianificazione: task e piano riassunti. Nessuna ricerca eseguita, "
+        },
+        {
+          "pos": 2,
+          "distanza": 0.1379,
+          "documento": "Ricerca repository GitHub su langgraph per orchestrazione agenti e analisi dei migliori\nTerza sessione identica alle precedenti, 2 messaggi senza tool né output"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.1444,
+          "documento": "Riassumere in 2 righe task e piano: cercare repo GitHub langgraph per orchestrazione agenti e analizzare i migliori\nRichiesta di ricerca ma nessuna esecuzione: "
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-07",
+      "collezione": "lia_scripts",
+      "domanda": "eseguire nel terminale localizzare canale Google Gmail invio mail gia configurato",
+      "atteso": "Gmail",
+      "fonte": "script task Google/Gmail (lia_scripts)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.3506,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.3506,
+          "documento": "Esegui nel terminale, non limitarti a proporre comandi. Leggi il file /Users/apple/Desktop/PEC-export/.handoffs/alert-email-google-prova.md con i tuoi strumenti"
+        },
+        {
+          "pos": 2,
+          "distanza": 0.3577,
+          "documento": "Esegui nel terminale, non limitarti a proporre comandi. Leggi il file /Users/apple/Desktop/PEC-export/.handoffs/alert-email-google-prova.md con i tuoi strumenti"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.3589,
+          "documento": "Esegui nel terminale, non limitarti a proporre comandi. Leggi il file /Users/apple/Desktop/PEC-export/.handoffs/alert-email-google-prova.md con i tuoi strumenti"
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-08",
+      "collezione": "lia_scripts",
+      "domanda": "task archivio script PEC-export cartella esportazione",
+      "atteso": "PEC",
+      "fonte": "script task PEC-export (lia_scripts)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.2822,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.2822,
+          "documento": "test task per registrazione\nls -la /Users/apple/Desktop/PEC-export/\n=======\nList PEC-export directory.\n>>>>>>> REPLACE"
+        },
+        {
+          "pos": 2,
+          "distanza": 0.2871,
+          "documento": "test task per registrazione\nls -la /Users/apple/Desktop/PEC-export/\n=======\nList PEC-export directory contents.\n>>>>>>> REPLACE"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.2992,
+          "documento": "test task per registrazione\nls -la /Users/apple/Desktop/PEC-export/\n=======\nList contents of PEC-export directory.\n>>>>>>> REPLACE"
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-09",
+      "collezione": "lia_sessions",
+      "domanda": "sessione completata senza tool usati finish_reason stop ripetizione",
+      "atteso": "finish_reason",
+      "fonte": "sessione completata (lia_sessions)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.2788,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.2788,
+          "documento": "L'utente ha richiesto una risposta 'ZEN-OK' e l'assistente ha risposto correttamente\nAssistente ha risposto 'ZEN-OK' come richiesto, sessione completata con fin"
+        },
+        {
+          "pos": 2,
+          "distanza": 0.2788,
+          "documento": "L'utente ha richiesto una risposta 'ZEN-OK' e l'assistente ha risposto correttamente\nAssistente ha risposto 'ZEN-OK' come richiesto, sessione completata con fin"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.2844,
+          "documento": "User requested exact response 'OK'\nAssistente ha risposto esattamente 'OK' e sessione terminata con finish_reason stop\nexact_response OK stop\n"
+        }
+      ],
+      "errore": null
+    },
+    {
+      "id": "V-10",
+      "collezione": "lia_sessions",
+      "domanda": "transition esplicite width height border-color background box-shadow frontend index.html",
+      "atteso": "transition",
+      "fonte": "sessione frontend CSS (lia_sessions)",
+      "hit": true,
+      "hit_posizione": 1,
+      "hit_distanza": 0.3333,
+      "topk": [
+        {
+          "pos": 1,
+          "distanza": 0.3333,
+          "documento": "Ottimizzare performance CSS frontend rimuovendo transition:all generica\nTrovato repo code2care/c2.css, sostituito transition:all .2s ease su .stop-dot con trans"
+        },
+        {
+          "pos": 2,
+          "distanza": 0.386,
+          "documento": "Applicare miglioramento design system (palette, tipografia, spacing) ispirato a GitHub Primer Primitives su frontend/index.html\nAggiunti 5 token semantici per o"
+        },
+        {
+          "pos": 3,
+          "distanza": 0.3894,
+          "documento": "Implementa toggle tema chiaro/scuro con variabili CSS e transizioni accessibili\nTrovati repo Switcher e theme-switch. Aggiunte variabili CSS --theme-transition-"
+        }
+      ],
+      "errore": null
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "scores": {"leggibilità": 4.5, "gerarchia": 4.0, "densità": 3.5, "coerenza": 4.5, "identità": 4.0},
+  "weighted_score": 4.1,
+  "divieti_violati": [],
+  "verdict": "ROLLBACK",
+  "notes": "Leggibilità: 4.5/5 - Contrasto e typography token ben mantenuti, line-height e font-size appropriati. Gerarchia: 4.0/5 - Struttura heading corretta, scale ratio 1.25 entro limite 1.5. Densità: 3.5/5 - Informazione density appropriata, whitespace funzionale ma pixel diff 9.812% indica cambiamenti significativi. Coerenza: 4.5/5 - Token usage costante, component patterns rispettati, motion language corretta (nessun hover:scale, nessun animate- particle). Identità: 4.0/5 - Design riconosce come LIA con palette neutra scura --accent:#d4a843 e scelte funzionali. Nessun DIVIETO ASSOLUTO violato (D1-D10 tutti passati).",
+  "pixel_diff_pct": 9.812,
+  "tests_passed": false
+}

@@ -95,15 +95,13 @@ function recallGraph(prompt, grafo) {
 }
 
 function choosePath({ probabilita, n, rischi = [] }) {
-    if (probabilita !== null && probabilita >= 0.7 && n >= 8) {
-        return { path: 'fast', requiresApproval: false, motivi: ['hit-rate >= 0.7 con N >= 8'] };
-    }
+    // Pipeline unica per ogni task: nessuna divisione fast/deep, nessun gate.
+    // Probabilita e campione restano solo informazione diagnostica nei motivi.
     const motivi = [];
-    if (probabilita === null) motivi.push('N < 8 fallback: probabilita non stimabile');
-    else if (probabilita < 0.7) motivi.push(`hit-rate ${probabilita.toFixed(2)} < 0.7`);
-    if (n < 8) motivi.push(`campione N=${n} < 8`);
+    if (probabilita === null) motivi.push('probabilita non stimabile (campione insufficiente)');
+    else motivi.push(`hit-rate ${probabilita.toFixed(2)} con N=${n}`);
     if (rischi.length) motivi.push('rischi: ' + rischi.join(', '));
-    return { path: 'deep', requiresApproval: true, motivi };
+    return { path: 'unico', requiresApproval: false, motivi };
 }
 
 function loadJsonSafe(filepath) {
@@ -184,9 +182,19 @@ async function spawnPythonBridge(inputJson) {
     return { errore: 'bridge fallito dopo ' + (BRIDGE_MAX_RETRIES + 1) + ' tentativi: ' + String(lastErr) };
 }
 
+function recommendStack(prompt) {
+  const p = String(prompt || '').toLowerCase();
+  const isBuild = /\b(sito|site|app|frontend|web|pagina|landing|dashboard|ecommerce|e-commerce|costruisci|crea)\b/.test(p);
+  if (!isBuild) return null;
+  return {
+    tecnologia: 'React (scaffold reale con package.json)',
+    motivo: 'task di costruzione multi-pagina con componenti riutilizzabili; default Stage0/LangGraph'
+  };
+}
+
 async function routeStage0(prompt) {
     if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
-        return { harness_suggeriti: [], probabilita: null, n: 0, intervallo: [null, null], lessico: [], grafo: { archi_per_relazione: {}, esiti_vicini: {} }, eventi_top: [], requiresApproval: true, path: 'deep', motivi: ['prompt vuoto'] };
+        return { harness_suggeriti: [], probabilita: null, n: 0, intervallo: [null, null], lessico: [], grafo: { archi_per_relazione: {}, esiti_vicini: {} }, eventi_top: [], requiresApproval: false, path: 'unico', motivi: ['prompt vuoto'] };
     }
     if (prompt.length > 4000) prompt = prompt.slice(0, 4000);
 
@@ -198,7 +206,7 @@ async function routeStage0(prompt) {
         Promise.resolve(loadParoleChiave(PAROLE_CHIAVE_PATH))
     ]);
 
-    let eventi = [], sessioniSimili = [], grafoSem = [], skillRepo = [], obsidian = [];
+    let eventi = [], sessioniSimili = [], grafoSem = [], skillRepo = [], obsidian = [], instagramMetodi = [];
     let extChromoDatasets = [], extEslIslp = [], confronti = {}, gateEsterni = {};
     let bridgeErr = null;
     if (bridgeResult && bridgeResult.errore) {
@@ -208,6 +216,7 @@ async function routeStage0(prompt) {
         sessioniSimili = bridgeResult.sessioni_simili || [];
         grafoSem = bridgeResult.grafo || [];
         skillRepo = bridgeResult.skill_repo || [];
+        instagramMetodi = bridgeResult.instagram || [];
         confronti = bridgeResult.confronti || {};
         obsidian = bridgeResult.obsidian || [];
         extChromoDatasets = bridgeResult.ext_chroma_datasets || [];
@@ -252,10 +261,14 @@ async function routeStage0(prompt) {
         grafo_semantico: grafoSem.slice(0, 5),
         skill_repo: skillRepo.slice(0, 5),
         obsidian: (obsidian || []).slice(0, 5),
+        instagram: (instagramMetodi || []).slice(0, 3),
         ext_chroma_datasets: extChromoDatasets.slice(0, 5),
         ext_esl_islp: extEslIslp.slice(0, 5),
         gate_esterni: gateEsterni,
         confronti,
+        stack_consigliato: recommendStack(prompt),
+        tecnologia_consigliata: recommendStack(prompt),
+        tech_stack: recommendStack(prompt),
         requiresApproval: pathChoice.requiresApproval,
         path: pathChoice.path,
         motivi: [...pathChoice.motivi, ...(bridgeErr ? ['bridge_failed'] : [])]
@@ -269,7 +282,7 @@ function stage0Handler(req, res) {
     }
     routeStage0(prompt).then(result => res.json(result)).catch(err => {
         console.error('[stage0] route error:', err);
-        res.status(500).json({ error: 'errore interno', requiresApproval: true, path: 'deep', motivi: ['route_exception'] });
+        res.status(500).json({ error: 'errore interno', requiresApproval: false, path: 'unico', motivi: ['route_exception'] });
     });
 }
 

@@ -55,7 +55,7 @@ router.post('/run', async (req, res) => {
     const sanitized = sanitizeOutput(result.output);
     
     let auto_ingest = 'non_necessario';
-    if (isGitHubResearch(prompt)) {
+    if (isGitHubResearch(prompt) && result.status === 'ok') {
         auto_ingest = 'avviato';
         spawnIngestDetached().catch(() => {});
     }

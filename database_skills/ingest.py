@@ -26,17 +26,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CHROMA_DIR = os.path.join(HERE, "chroma")
 MANIFEST = os.path.join(HERE, "manifest.json")
 
-MUSE_SKILLS = "/Users/apple/.local/share/muse/skills"
 ROOTS = {
     "claude": "/Users/apple/.claude/skills",
     "agents": "/Users/apple/.agents/skills",
-    "muse": MUSE_SKILLS,
     "opencode": "/Users/apple/.config/opencode/skills",
     "hermes": "/Users/apple/.hermes/skills",
     "antigravity": "/Users/apple/.gemini/antigravity/skills",
     "cursor": "/Users/apple/.cursor/skills",
     "cursor-builtin": "/Users/apple/.cursor/skills-cursor",
-    "helicon": MUSE_SKILLS,
 }
 
 

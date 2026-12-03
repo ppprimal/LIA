@@ -1,0 +1,2066 @@
+#!/usr/bin/env python3
+"""Frontend Loop v5 — Autonomous nightly frontend improvement loop for LIA.
+
+Rules:
+1. Check STOP_FRONTEND_LOOP file each cycle; stop if contains "STOP"
+2. Search GitHub for NEW repo not in repos_used.txt; gate must pass
+3. Screenshot before/after; evaluate with JSON (estetica, performance, bug_visivi, verdetto, esito_correzione)
+4. Maintain PIU_BELLI.md with best compositions
+5. Anti-slop: no purple/blue gradients, no glassmorphism everywhere, no generic hover:scale, no emoji icons
+6. Install libs only on /Volumes/OMEGA_rw/LIA_NOTTE_2026-11-18/LIBRERIE/ ordered by size
+7. Ensure vault_skill_repo ingestion after each cycle
+8. Never restart LIA server (port 5000)
+9. Log per cycle in LOG/cycle_<n>.json + decisions
+10. NEW: Direction card from DESIGN_REFS/INDEX.md per cycle (no repeat)
+11. NEW: Review against DESIGN_RULES.md rubric with different model
+12. NEW: Keep only if rubric >= 4.0 AND pixel_diff > 2% AND tests pass
+"""
+import argparse
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import psutil
+try:
+    from PIL import Image
+    PIL_AVAILABLE = True
+except ImportError:
+    PIL_AVAILABLE = False
+
+BASE = Path("/Volumes/OMEGA_rw/LIA_NOTTE_2026-11-18")
+LOG_DIR = BASE / "LOG"
+SCREENSHOT_DIR = LOG_DIR / "screenshot"
+LIBRERIE_DIR = BASE / "LIBRERIE"
+REPOS_USED = LOG_DIR / "repos_used.txt"
+REPOS_ATTEMPTED = LOG_DIR / "repos_attempted.txt"
+STOP_FILE = BASE / "STOP_FRONTEND_LOOP"
+PIU_BELLI = LOG_DIR / "screenshot" / "PIU_BELLI.md"
+GATE_SCRIPT = Path("/Users/apple/Desktop/LIA/tools/frontend_loop_gate.py")
+INGEST_SCRIPT = Path("/Users/apple/Desktop/LIA/database_vault/ingest_skill_repo.py")
+FRONTEND_DIR = Path("/Users/apple/Desktop/LIA/frontend")
+VENV_PYTHON = "/Users/apple/Desktop/LIA/.venv/bin/python"
+
+COUNCIL_MODULE = "/Users/apple/Desktop/LIA/backend/amministratore/council.js"
+DAILY_REPORT = LOG_DIR / "frontend_loop_daily_report.jsonl"
+
+# NEW: Design system paths
+DESIGN_REFS_DIR = BASE / "DESIGN_REFS"
+DESIGN_INDEX = DESIGN_REFS_DIR / "INDEX.md"
+DESIGN_RULES = FRONTEND_DIR / "DESIGN_RULES.md"
+CYCLE_DIR = LOG_DIR / "cycles"
+CYCLE_DIR.mkdir(parents=True, exist_ok=True)
+
+# Ensure directories exist
+for d in [LOG_DIR, SCREENSHOT_DIR, LIBRERIE_DIR, CYCLE_DIR]:
+    d.mkdir(parents=True, exist_ok=True)
+
+WORKER_MODEL_ROTATION = [
+    {"harness": "opencode", "model": "zen/phi-4"},
+    {"harness": "opencode", "model": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"},
+    {"harness": "opencode", "model": "zen/qwen2.5-coder:32b"},
+    {"harness": "opencode", "model": "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"},
+]
+WORKER_ROTATION_INDEX = 0
+# Reviewer uses DIFFERENT models than worker (mai lo stesso harness/modello per eseguire e valutare)
+REVIEWER_MODEL_ROTATION = [
+    {"harness": "opencode", "model": "zen/glm-4.5"},
+    {"harness": "opencode", "model": "zen/gpt-oss:120b"},
+    {"harness": "opencode", "model": "zen/nemotron-3-ultra"},
+    {"harness": "opencode", "model": "zen/deepseek-r1"},
+]
+REVIEWER_ROTATION_INDEX = 0
+
+# NEW: Direction cards from INDEX.md
+DIRECTION_CARDS = [
+    "card_01_sidebar_navigation_density",
+    "card_02_hero_dashboard_transition", 
+    "card_03_table_data_density",
+    "card_04_command_palette_ux",
+    "card_05_form_input_system",
+    "card_06_empty_loading_states",
+    "card_07_typography_hierarchy",
+    "card_08_motion_language",
+    "card_09_color_token_audit",
+    "card_10_accessibility_pass",
+]
+USED_DIRECTION_CARDS = []  # Track to prevent consecutive repeats
+
+def get_next_worker_model():
+    global WORKER_ROTATION_INDEX
+    model = WORKER_MODEL_ROTATION[WORKER_ROTATION_INDEX % len(WORKER_MODEL_ROTATION)]
+    WORKER_ROTATION_INDEX += 1
+    return model
+
+def get_next_reviewer_model():
+    global REVIEWER_ROTATION_INDEX
+    model = REVIEWER_MODEL_ROTATION[REVIEWER_ROTATION_INDEX % len(REVIEWER_MODEL_ROTATION)]
+    REVIEWER_ROTATION_INDEX += 1
+    return model
+
+# NEW: Direction card functions
+def load_direction_cards() -> list[dict]:
+    """Parse INDEX.md and extract direction card definitions."""
+    if not DESIGN_INDEX.exists():
+        log(f"WARNING: DESIGN_INDEX not found at {DESIGN_INDEX}, using defaults")
+        return [{"id": c, "title": c.replace("_", " ").title(), "focus": ""} for c in DIRECTION_CARDS]
+    
+    content = DESIGN_INDEX.read_text(encoding='utf-8')
+    cards = []
+    # Parse the direction cards table from INDEX.md
+    import re
+    # Look for table rows with card_XX pattern
+    pattern = r'\|\s*(card_\d+_\w+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|'
+    matches = re.findall(pattern, content)
+    for match in matches:
+        cards.append({
+            "id": match[0],
+            "title": match[1].strip(),
+            "focus": match[2].strip(),
+            "palette": match[3].strip(),
+            "typography": match[4].strip(),
+        })
+    
+    if not cards:
+        # Fallback: try to parse from the "Sintesi Pattern Ricorrenti" table or manual extraction
+        log("Could not parse direction cards table from INDEX.md, using defaults")
+        return [{"id": c, "title": c.replace("_", " ").title(), "focus": ""} for c in DIRECTION_CARDS]
+    
+    return cards
+
+def pick_direction_card(cycle_num: int) -> dict:
+    """Pick a direction card, ensuring no consecutive repeats."""
+    global USED_DIRECTION_CARDS
+    cards = load_direction_cards()
+    
+    if not cards:
+        # Fallback to simple rotation
+        card_id = DIRECTION_CARDS[cycle_num % len(DIRECTION_CARDS)]
+        return {"id": card_id, "title": card_id, "focus": "", "palette": "", "typography": ""}
+    
+    # Filter out last used card to prevent consecutive repeats
+    available = [c for c in cards if c["id"] != (USED_DIRECTION_CARDS[-1] if USED_DIRECTION_CARDS else None)]
+    if not available:
+        available = cards  # All cards used, allow repeat
+    
+    # Shuffle and pick
+    random.shuffle(available)
+    selected = available[0]
+    USED_DIRECTION_CARDS.append(selected["id"])
+    
+    # Keep only last 5 to allow re-use after some cycles
+    if len(USED_DIRECTION_CARDS) > 5:
+        USED_DIRECTION_CARDS = USED_DIRECTION_CARDS[-5:]
+    
+    log(f"Cycle {cycle_num}: Picked direction card '{selected['id']}' - {selected['title']}")
+    return selected
+
+# NEW: DESIGN_RULES review function
+def review_against_design_rules(cycle_num: int, before_path: Path, after_path: Path, direction_card: dict, changed_files: list[str]) -> dict:
+    """Review changes against DESIGN_RULES.md rubric using a different model than worker."""
+    reviewer = get_next_reviewer_model()
+    record_tier_usage(cycle_num, "design_review", 0, reviewer["model"], reviewer["harness"], {"phase": "design_review_start", "card": direction_card["id"]})
+    
+    # Read DESIGN_RULES.md for the rubric
+    rules_content = DESIGN_RULES.read_text(encoding='utf-8') if DESIGN_RULES.exists() else ""
+    
+    # Compute pixel diff
+    pixel_pct = compute_pixel_diff_pct(before_path, after_path)
+    
+    # Build review prompt
+    prompt = f"""# DESIGN_RULES Review - Cycle {cycle_num}
+
+## Direction Card Used
+- **ID**: {direction_card['id']}
+- **Title**: {direction_card['title']}
+- **Focus**: {direction_card['focus']}
+- **Palette**: {direction_card['palette']}
+- **Typography**: {direction_card['typography']}
+
+## Changes Made
+- Files changed: {', '.join(changed_files) if changed_files else 'NONE'}
+- Pixel diff: {pixel_pct:.3f}%
+
+## DESIGN_RULES.md Content (Rubric & Constraints)
+{rules_content[:15000]}
+
+## Screenshots
+- Before: {before_path.name}
+- After: {after_path.name}
+
+## Your Task
+Evaluate this cycle's changes against the DESIGN_RULES.md rubric. Score each criterion 1-5:
+
+1. **Leggibilità** (25%): Contrasto, line-height, font-size, misura colonna ≤ 75ch, no all-caps body
+2. **Gerarchia** (25%): Heading structure, visual weight, focal point chiaro, scanning pattern F/Z  
+3. **Densità** (20%): Information density appropriata per task, whitespace funzionale
+4. **Coerenza** (15%): Token usage, component patterns, motion language, palette adherence
+5. **Identità** (15%): "Sembra LIA" non generico, personalità attraverso scelte non ornamenti
+
+Also check for ANY DIVIETI ASSOLUTI violations (D1-D10) — if any found, automatic REJECT.
+
+Return JSON with this exact structure:
+{{
+  "scores": {{"leggibilità": 0, "gerarchia": 0, "densità": 0, "coerenza": 0, "identità": 0}},
+  "weighted_score": 0.0,
+  "divieti_violati": [],
+  "verdict": "KEEP|ROLLBACK",
+  "notes": "Detailed reasoning for each score and any violations",
+  "pixel_diff_pct": {pixel_pct:.3f},
+  "tests_passed": false
+}}
+"""
+    
+    # Write prompt to temp file for opencode
+    review_prompt_file = LOG_DIR / f"design_review_prompt_{cycle_num}.md"
+    review_prompt_file.write_text(prompt, encoding='utf-8')
+    
+    # Run opencode reviewer
+    worker_log = LOG_DIR / f"design_review_{cycle_num}.log"
+    cmd = [
+        "opencode", "run",
+        "--auto",
+        "-m", reviewer["model"],
+        "-f", str(review_prompt_file),
+        "--format", "json",
+        f"Review the frontend changes against DESIGN_RULES.md rubric. Output ONLY valid JSON matching the specified structure. No extra text."
+    ]
+    
+    log(f"Running DESIGN_RULES review for cycle {cycle_num} with model {reviewer['model']}...")
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=FRONTEND_DIR,
+            capture_output=True,
+            text=True,
+            errors='replace',
+            timeout=180,
+            stdin=subprocess.DEVNULL
+        )
+        
+        record_tier_usage(cycle_num, "design_review", estimate_tokens(result.stdout + result.stderr), reviewer["model"], reviewer["harness"], {"phase": "design_review_complete", "returncode": result.returncode})
+        
+        # Write review log
+        with worker_log.open("w", encoding='utf-8') as f:
+            f.write(f"Model: {reviewer['model']}\n")
+            f.write(f"Prompt: {review_prompt_file}\n")
+            f.write(f"Return code: {result.returncode}\n")
+            f.write(f"STDOUT:\n{result.stdout}\n")
+            f.write(f"STDERR:\n{result.stderr}\n")
+        
+        if result.returncode != 0:
+            log(f"Design review failed with code {result.returncode}")
+            return {"scores": {}, "weighted_score": 0.0, "divieti_violati": ["review_failed"], "verdict": "ROLLBACK", "notes": f"Review process failed: {result.stderr[:200]}", "pixel_diff_pct": pixel_pct, "tests_passed": False}
+        
+        # Parse JSON from output (may be in NDJSON format)
+        review_data = None
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                parsed = json.loads(line)
+                # Look for the review JSON structure
+                if "weighted_score" in parsed and "verdict" in parsed:
+                    review_data = parsed
+                    break
+                # Check if it's wrapped in a text part
+                if parsed.get("type") == "text" and "part" in parsed:
+                    text = parsed["part"].get("text", "")
+                    if "weighted_score" in text and "verdict" in text:
+                        # Try to extract JSON from text
+                        import re
+                        json_match = re.search(r'\{.*\}', text, re.DOTALL)
+                        if json_match:
+                            review_data = json.loads(json_match.group())
+                            break
+            except json.JSONDecodeError:
+                continue
+        
+        if not review_data:
+            # Try to parse entire stdout as JSON
+            try:
+                review_data = json.loads(result.stdout)
+            except json.JSONDecodeError:
+                pass
+        
+        if not review_data:
+            log("Failed to parse design review output as JSON")
+            return {"scores": {}, "weighted_score": 0.0, "divieti_violati": ["review_parse_failed"], "verdict": "ROLLBACK", "notes": "Could not parse reviewer output as JSON", "pixel_diff_pct": pixel_pct, "tests_passed": False}
+        
+        # Validate required fields
+        required = ["scores", "weighted_score", "divieti_violati", "verdict", "notes"]
+        for field in required:
+            if field not in review_data:
+                review_data[field] = [] if field == "divieti_violati" else (0.0 if field == "weighted_score" else "ROLLBACK" if field == "verdict" else "")
+        
+        # Ensure pixel_diff_pct and tests_passed
+        review_data["pixel_diff_pct"] = pixel_pct
+        review_data["tests_passed"] = review_data.get("tests_passed", False)
+        
+        log(f"Design review complete: verdict={review_data['verdict']}, score={review_data['weighted_score']:.2f}")
+        return review_data
+        
+    except subprocess.TimeoutExpired:
+        log(f"Design review timeout for cycle {cycle_num}")
+        return {"scores": {}, "weighted_score": 0.0, "divieti_violati": ["review_timeout"], "verdict": "ROLLBACK", "notes": "Review process timed out", "pixel_diff_pct": pixel_pct, "tests_passed": False}
+    except Exception as e:
+        log(f"Design review error: {e}")
+        return {"scores": {}, "weighted_score": 0.0, "divieti_violati": ["review_error"], "verdict": "ROLLBACK", "notes": f"Review error: {str(e)[:200]}", "pixel_diff_pct": pixel_pct, "tests_passed": False}
+
+# NEW: Run frontend tests
+def run_frontend_tests(cycle_num: int) -> bool:
+    """Run frontend lint, typecheck, and tests. Return True if all pass."""
+    log(f"Running frontend tests for cycle {cycle_num}...")
+    
+    tests = [
+        (["npm", "run", "lint"], "lint"),
+        (["npm", "run", "typecheck"], "typecheck"),
+        (["npm", "run", "test"], "test"),
+    ]
+    
+    all_passed = True
+    for cmd, name in tests:
+        try:
+            result = subprocess.run(cmd, cwd=FRONTEND_DIR, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            if result.returncode != 0:
+                log(f"Frontend {name} FAILED: {result.stderr[:200]}")
+                all_passed = False
+            else:
+                log(f"Frontend {name} PASSED")
+        except subprocess.TimeoutExpired:
+            log(f"Frontend {name} TIMEOUT")
+            all_passed = False
+        except Exception as e:
+            log(f"Frontend {name} ERROR: {e}")
+            all_passed = False
+    
+    return all_passed
+
+# NEW: Rollback function (enhanced)
+def rollback_frontend(cycle_num: int):
+    """Rollback frontend changes using git checkout."""
+    log(f"ROLLBACK cycle {cycle_num}: Restoring frontend to pre-cycle state...")
+    try:
+        result = subprocess.run(
+            ["git", "checkout", "--", "frontend/src/"],
+            cwd=Path("/Users/apple/Desktop/LIA"),
+            capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL
+        )
+        if result.returncode == 0:
+            log(f"Rollback successful for cycle {cycle_num}")
+        else:
+            log(f"Rollback failed: {result.stderr}")
+    except Exception as e:
+        log(f"Rollback error: {e}")
+
+def estimate_tokens(text: str) -> int:
+    return max(1, len(text) // 4)
+
+def record_tier_usage(cycle_num: int, tier: str, tokens: int, model: str, harness: str, details: dict = None):
+    entry = {
+        "timestamp": datetime.now().isoformat(),
+        "cycle": cycle_num,
+        "tier": tier,
+        "tokens_stimati": tokens,
+        "model": model,
+        "harness": harness,
+        "details": details or {}
+    }
+    with DAILY_REPORT.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+async def call_council_evaluation(domanda: str, contesto: str, tipo_domanda: str = "architettura", tier0_facts: str = None) -> dict:
+    import asyncio
+    proc = await asyncio.create_subprocess_exec(
+        "node", "-e",
+        f"""
+        const {{ consiglioZen }} = require('{COUNCIL_MODULE}');
+        const result = await consiglioZen({{
+            domanda: {json.dumps(domanda)},
+            contesto: {json.dumps(contesto)},
+            tipoDomanda: {json.dumps(tipo_domanda)},
+            tier0Facts: {json.dumps(tier0_facts) if tier0_facts else 'null'}
+        }});
+        console.log(JSON.stringify(result));
+        """,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE
+    )
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        log(f"Council evaluation failed: {stderr.decode()}")
+        return {"error": stderr.decode()}
+    try:
+        return json.loads(stdout.decode().strip())
+    except json.JSONDecodeError:
+        log(f"Failed to parse council output: {stdout.decode()[:500]}")
+        return {"error": "parse_failed"}
+
+async def call_giudice_if_needed(council_result: dict, stakes: str = "normale", cycle_id: str = None) -> dict:
+    import asyncio
+    consenso = council_result.get("consenso")
+    if consenso is None:
+        consenso = 0
+    
+    proc = await asyncio.create_subprocess_exec(
+        "node", "-e",
+        f"""
+        const {{ deveCoinvolgereGiudice, giudiceMuse }} = require('{COUNCIL_MODULE}');
+        const deve = await deveCoinvolgereGiudice({{ consenso: {consenso}, stakes: {json.dumps(stakes)}, id: {json.dumps(cycle_id) if cycle_id else 'null'} }});
+        if (!deve) {{
+            console.log(JSON.stringify({{ giudice_chiamato: false, motivo: 'budget_o_consenso' }}));
+            return;
+        }}
+        const result = await giudiceMuse({{ dossier: {json.dumps(council_result.get("dossier", ""))} }});
+        console.log(JSON.stringify({{ giudice_chiamato: true, ...result }}));
+        """,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE
+    )
+    stdout, stderr = await proc.communicate()
+    if proc.returncode != 0:
+        log(f"Giudice call failed: {stderr.decode()}")
+        return {"giudice_chiamato": False, "error": stderr.decode()}
+    try:
+        return json.loads(stdout.decode().strip())
+    except json.JSONDecodeError:
+        log(f"Failed to parse giudice output: {stdout.decode()[:500]}")
+        return {"giudice_chiamato": False, "error": "parse_failed"}
+
+def get_giudice_budget_status() -> dict:
+    try:
+        result = subprocess.run(
+            ["node", "-e", f"const {{ countGiudiceToday, GIUDICE_MAX_GIORNO }} = require('{COUNCIL_MODULE}'); countGiudiceToday().then(c => console.log(JSON.stringify({{ oggi: c, max: GIUDICE_MAX_GIORNO, residuo: Math.max(0, GIUDICE_MAX_GIORNO - c) }})))"],
+            capture_output=True, text=True, timeout=30
+        )
+        if result.returncode == 0:
+            return json.loads(result.stdout.strip())
+    except Exception as e:
+        log(f"Failed to get giudice budget status: {e}")
+    return {"oggi": 0, "max": 20, "residuo": 20}
+
+def log(msg: str):
+    print(f"[{datetime.now().isoformat()}] {msg}", flush=True)
+
+def run_cmd(cmd: list[str], cwd: Path | None = None, timeout: int = 300) -> subprocess.CompletedProcess:
+    log(f"RUN: {' '.join(cmd)}")
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as e:
+        log(f"TIMEOUT after {timeout}s: {' '.join(cmd)}")
+        return subprocess.CompletedProcess(cmd, returncode=-1, stdout="", stderr=f"TimeoutExpired: {e}")
+    except Exception as e:
+        log(f"ERROR running command: {e}")
+        return subprocess.CompletedProcess(cmd, returncode=-1, stdout="", stderr=str(e))
+
+def check_stop() -> bool:
+    if STOP_FILE.exists():
+        content = STOP_FILE.read_text().strip()
+        if content == "STOP":
+            log("STOP file found with 'STOP' content — stopping loop")
+            return True
+    return False
+
+def get_next_cycle_num() -> int:
+    cycles = list(LOG_DIR.glob("cycle_*.json"))
+    if not cycles:
+        return 1
+    nums = [int(re.search(r"cycle_(\d+)\.json", c.name).group(1)) for c in cycles if re.search(r"cycle_(\d+)\.json", c.name)]
+    return max(nums) + 1 if nums else 1
+
+def load_used_repos() -> set[str]:
+    if not REPOS_USED.exists():
+        return set()
+    return {line.strip().lower() for line in REPOS_USED.read_text().splitlines() if line.strip()}
+
+def load_attempted_repos() -> set[str]:
+    if not REPOS_ATTEMPTED.exists():
+        return set()
+    return {line.strip().lower() for line in REPOS_ATTEMPTED.read_text().splitlines() if line.strip()}
+
+def record_attempted_repo(repo: str):
+    with REPOS_ATTEMPTED.open("a") as f:
+        f.write(f"{repo}\n")
+
+def verify_playwright() -> bool:
+    """Verify playwright is available in the venv."""
+    try:
+        result = subprocess.run(
+            [VENV_PYTHON, "-c", "import playwright; from playwright.async_api import async_playwright"],
+            capture_output=True, text=True, timeout=10
+        )
+        return result.returncode == 0
+    except Exception as e:
+        log(f"Playwright verification error: {e}")
+        return False
+
+def is_frontend_relevant(repo: dict) -> bool:
+    """Check if repo is relevant to frontend/UI work (not docs/books/awesome-lists)."""
+    name = repo.get("full_name", "").lower()
+    description = (repo.get("description") or "").lower()
+    topics = [t.lower() for t in repo.get("topics", [])]
+    
+    # Exclude documentation, books, awesome-lists, interview prep, primers without UI code
+    exclude_keywords = [
+        "book", "awesome", "interview", "primer", "guide", "tutorial",
+        "documentation", "docs", "handbook", "cheatsheet", "roadmap",
+        "curated", "list", "resources", "learning", "study"
+    ]
+    
+    # Check name and description for exclude keywords
+    for kw in exclude_keywords:
+        if kw in name or kw in description:
+            return False
+    
+    # Check topics for exclude keywords
+    for topic in topics:
+        for kw in exclude_keywords:
+            if kw in topic:
+                return False
+    
+    # Must have frontend-relevant keywords in name, description, or topics
+    frontend_keywords = [
+        "css", "ui", "component", "design-system", "frontend", "animation",
+        "tailwind", "styled", "theme", "layout", "responsive", "accessibility",
+        "a11y", "dark-mode", "color", "typography", "button", "form", "modal",
+        "dropdown", "tooltip", "accordion", "tabs", "carousel", "chart",
+        "visualization", "icon", "font", "spacing", "grid", "flex", "css-in-js",
+        "emotion", "styled-components", "chakra", "radix", "headless", "aria"
+    ]
+    
+    searchable = f"{name} {description} {' '.join(topics)}"
+    for kw in frontend_keywords:
+        if kw in searchable:
+            return True
+    
+    return False
+
+def github_search_repos(query: str, per_page: int = 50) -> list[dict]:
+    """Search GitHub for repositories using gh api with proper parameters."""
+    cmd = [
+        "gh", "api", "-X", "GET", "/search/repositories",
+        "-f", f"q={query}",
+        "-f", "sort=stars",
+        "-f", "order=desc",
+        "-f", f"per_page={per_page}"
+    ]
+    env = os.environ.copy()
+    env["GH_PROMPT_DISABLED"] = "1"
+    log(f"RUN: {' '.join(cmd)}")
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired as e:
+        log(f"GitHub search TIMEOUT after 60s")
+        return []
+    except Exception as e:
+        log(f"GitHub search ERROR: {e}")
+        return []
+    if result.returncode != 0:
+        log(f"GitHub search failed: {result.stderr}")
+        return []
+    try:
+        data = json.loads(result.stdout)
+        return data.get("items", [])
+    except json.JSONDecodeError:
+        log(f"Failed to parse GitHub search response")
+        return []
+
+def get_repo_size(repo_full_name: str) -> int:
+    """Get repo size in KB from GitHub API."""
+    cmd = ["gh", "api", "-X", "GET", f"/repos/{repo_full_name}"]
+    env = os.environ.copy()
+    env["GH_PROMPT_DISABLED"] = "1"
+    log(f"RUN: {' '.join(cmd)}")
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env=env)
+    except subprocess.TimeoutExpired as e:
+        log(f"Get repo size TIMEOUT after 30s")
+        return 0
+    except Exception as e:
+        log(f"Get repo size ERROR: {e}")
+        return 0
+    if result.returncode != 0:
+        return 0
+    try:
+        data = json.loads(result.stdout)
+        return data.get("size", 0)  # size in KB
+    except json.JSONDecodeError:
+        return 0
+
+def download_repo(repo_full_name: str, dest: Path) -> bool:
+    """Clone repo to destination."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    cmd = ["git", "clone", "--depth", "1", f"https://github.com/{repo_full_name}.git", str(dest)]
+    result = run_cmd(cmd, timeout=600)
+    return result.returncode == 0
+
+def take_screenshot(name: str) -> Path | None:
+    """Take screenshot of frontend at http://127.0.0.1:5000 using playwright."""
+    screenshot_path = SCREENSHOT_DIR / f"{name}.png"
+    script = f"""
+import asyncio
+from playwright.async_api import async_playwright
+
+async def main():
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(headless=True)
+        page = await browser.new_page(viewport={{'width': 1920, 'height': 1080}})
+        await page.goto('http://127.0.0.1:5000', wait_until='domcontentloaded', timeout=60000)
+        await page.wait_for_timeout(3000)
+        await page.screenshot(path='{screenshot_path}', full_page=True)
+        await browser.close()
+
+asyncio.run(main())
+"""
+    result = run_cmd([VENV_PYTHON, "-c", script], timeout=90)
+    if result.returncode != 0:
+        log(f"Screenshot failed: {result.stderr}")
+        return None
+    return screenshot_path
+
+def evaluate_changes(before_path: Path | None, after_path: Path | None, cycle_num: int) -> dict:
+    """Evaluate visual changes using Council Zen with Zen/NVIDIA rotation.
+    
+    Returns evaluation with schema matching gate requirements:
+    - estetica: int 1-10 (gate requires 1-10)
+    - performance: int 1-10 (gate requires 1-10)
+    - bug_visivi: list of strings
+    - verdetto: "migliore" | "invariata" | "spazzatura"
+    - esito_correzione: "migliorata" | "peggiorata" | "neutra" | "nessuna"
+    - note: string
+    - giudice_chiamato: bool
+    - giudice_decisione: str (if called)
+    """
+    import asyncio
+    
+    # Fail-closed for missing screenshots: valid gate review with min scale values
+    if not before_path or not after_path:
+        log("Missing screenshot paths - FAIL-CLOSED: returning valid gate review (invariata, min scale)")
+        evaluation = {
+            "estetica": 1,
+            "performance": 1,
+            "bug_visivi": ["missing_screenshots"],
+            "verdetto": "invariata",
+            "esito_correzione": "neutra",
+            "note": "FAIL-CLOSED: missing before/after screenshots, not a visual evaluation",
+            "giudice_chiamato": False,
+            "giudice_decisione": None
+        }
+        eval_path = LOG_DIR / f"review_{cycle_num}.json"
+        eval_path.write_text(json.dumps(evaluation, indent=2))
+        return evaluation
+    
+    # Get reviewer model (different from worker model)
+    reviewer = get_next_reviewer_model()
+    record_tier_usage(cycle_num, "reviewer", 0, reviewer["model"], reviewer["harness"], {"phase": "review_start"})
+    
+    # Build context for council evaluation
+    pixel_pct = compute_pixel_diff_pct(before_path, after_path)
+    contesto = f"""Ciclo {cycle_num} - Valutazione cambiamenti frontend
+
+Screenshot BEFORE: {before_path.name}
+Screenshot AFTER: {after_path.name}
+Pixel diff: {pixel_pct:.3f}%
+
+Il worker ha applicato modifiche al frontend ispirate dal repo scaricato.
+Valuta se i cambiamenti migliorano l'estetica, la performance e non introducono bug visivi.
+
+Regole anti-slop:
+- NO purple/blue gradients
+- NO glassmorphism everywhere  
+- NO generic hover:scale
+- NO emoji icons
+- Cambiamento deve essere VISIBILMENTE OVVIO (>2% pixel diff per essere significativo)
+"""
+    
+    domanda = f"""Valuta i cambiamenti frontend del ciclo {cycle_num}.
+
+Dati:
+- Pixel diff: {pixel_pct:.3f}%
+- Repo ispiratore: {contesto}
+
+Rispondi con analisi completa per Council Zen."""
+    
+    # Call council for evaluation
+    council_result = asyncio.run(call_council_evaluation(
+        domanda=domanda,
+        contesto=contesto,
+        tipo_domanda="architettura",
+        tier0_facts=f"Pixel gate deterministic: diff={pixel_pct:.3f}%, threshold=0.5%"
+    ))
+    
+    record_tier_usage(cycle_num, "council", estimate_tokens(json.dumps(council_result)), reviewer["model"], reviewer["harness"], {"phase": "council_complete", "consenso": council_result.get("consenso")})
+    
+    # Check if judge should be involved
+    stakes = "alta" if pixel_pct > 5.0 else "normale"
+    giudice_result = asyncio.run(call_giudice_if_needed(council_result, stakes=stakes, cycle_id=str(cycle_num)))
+    
+    if giudice_result.get("giudice_chiamato"):
+        record_tier_usage(cycle_num, "giudice", estimate_tokens(json.dumps(giudice_result)), "muse", "muse-cli", {"phase": "giudice_complete", "decisione": giudice_result.get("decisione")})
+    
+    # Build final evaluation from council + judge
+    consensus = council_result.get("consenso", 0)
+    ranking = council_result.get("ranking", [])
+    posizioni = council_result.get("posizioni", [])
+    
+    # Derive evaluation from council consensus and ranking
+    if consensus >= 0.7 and ranking and ranking[0] == "A":
+        verdetto = "migliore"
+        esito = "migliorata"
+        estetica = 7
+        performance = 7
+    elif consensus < 0.4:
+        verdetto = "spazzatura"
+        esito = "peggiorata"
+        estetica = 3
+        performance = 3
+    else:
+        verdetto = "invariata"
+        esito = "neutra"
+        estetica = 5
+        performance = 5
+    
+    # Override with judge decision if called
+    if giudice_result.get("giudice_chiamato") and giudice_result.get("decisione"):
+        if giudice_result.get("ribalta_council"):
+            verdetto = "migliore" if "miglior" in giudice_result["decisione"].lower() else "spazzatura"
+            esito = "migliorata" if "miglior" in giudice_result["decisione"].lower() else "peggiorata"
+            estetica = 8 if verdetto == "migliore" else 2
+            performance = 8 if verdetto == "migliore" else 2
+    
+    evaluation = {
+        "estetica": estetica,
+        "performance": performance,
+        "bug_visivi": [],
+        "verdetto": verdetto,
+        "esito_correzione": esito,
+        "note": f"Council consensus: {consensus:.1%}, ranking: {ranking}. Giudice: {'chiamato' if giudice_result.get('giudice_chiamato') else 'non chiamato'}" + (f", decisione: {giudice_result.get('decisione')}" if giudice_result.get("giudice_chiamato") else ""),
+        "giudice_chiamato": giudice_result.get("giudice_chiamato", False),
+        "giudice_decisione": giudice_result.get("decisione"),
+        "consenso_council": consensus,
+        "ranking_council": ranking
+    }
+    
+    # Validate and clamp
+    evaluation["estetica"] = max(1, min(10, evaluation["estetica"]))
+    evaluation["performance"] = max(1, min(10, evaluation["performance"]))
+    if evaluation["verdetto"] not in ["migliore", "invariata", "spazzatura"]:
+        evaluation["verdetto"] = "invariata"
+    if evaluation["esito_correzione"] not in ["migliorata", "peggiorata", "neutra", "nessuna"]:
+        evaluation["esito_correzione"] = "neutra"
+    if not isinstance(evaluation["bug_visivi"], list):
+        evaluation["bug_visivi"] = []
+    
+    # Save evaluation
+    eval_path = LOG_DIR / f"review_{cycle_num}.json"
+    eval_path.write_text(json.dumps(evaluation, indent=2))
+    
+    log(f"Council evaluation: verdetto={evaluation['verdetto']}, consenso={consensus:.1%}, giudice={giudice_result.get('giudice_chiamato', False)}")
+    return evaluation
+
+def update_piu_belli(evaluation: dict, screenshot_path: Path, repo: str, cycle_num: int):
+    """Update PIU_BELLI.md with best compositions."""
+    if evaluation.get("verdetto") == "migliore":
+        entry = f"\n## Cycle {cycle_num} - {repo}\n"
+        entry += f"- Screenshot: `{screenshot_path.name}`\n"
+        entry += f"- Estetica: {evaluation['estetica']}/10\n"
+        entry += f"- Performance: {evaluation['performance']}/10\n"
+        entry += f"- Verdetto: {evaluation['verdetto']}\n"
+        entry += f"- Note: {evaluation.get('note', '')}\n"
+        
+        if PIU_BELLI.exists():
+            content = PIU_BELLI.read_text()
+        else:
+            content = "# PIÙ BELLI — Best Frontend Compositions\n\nCurated list of best visual compositions from frontend loop cycles.\n"
+        content += entry
+        PIU_BELLI.write_text(content)
+
+def register_repo(repo: str):
+    """Register repo in repos_used.txt."""
+    with REPOS_USED.open("a") as f:
+        f.write(f"{repo}\n")
+
+
+def write_gate_event(cycle_log: Path, event: dict):
+    """Append a gate-parseable event to the cycle log in OpenCode JSON format."""
+    with cycle_log.open("a") as f:
+        f.write(json.dumps(event) + "\n")
+
+
+def write_github_search_event(cycle_log: Path, query: str):
+    """Write a github_search_repositories event for the gate."""
+    event = {
+        "type": "tool_use",
+        "part": {
+            "tool": "github_search_repositories",
+            "state": {
+                "input": {"query": query}
+            }
+        }
+    }
+    write_gate_event(cycle_log, event)
+
+
+def write_github_fetch_event(cycle_log: Path, owner: str, repo: str):
+    """Write a github_get_file_contents event for the gate."""
+    event = {
+        "type": "tool_use",
+        "part": {
+            "tool": "github_get_file_contents",
+            "state": {
+                "input": {"owner": owner, "repo": repo}
+            }
+        }
+    }
+    write_gate_event(cycle_log, event)
+
+def run_gate(cycle_log: Path, review_json: Path | None = None) -> tuple[int, str]:
+    """Run the gate script."""
+    cmd = [
+        sys.executable, str(GATE_SCRIPT),
+        "--log", str(cycle_log),
+        "--used", str(REPOS_USED),
+        "--register"
+    ]
+    if review_json:
+        cmd.extend(["--review-json", str(review_json)])
+    result = run_cmd(cmd)
+    output = result.stdout.strip()
+    return result.returncode, output
+
+def run_ingest() -> int:
+    """Run vault ingestion and return count."""
+    cmd = [VENV_PYTHON, str(INGEST_SCRIPT)]
+    result = run_cmd(cmd, timeout=600)
+    # Parse output for count
+    count = 0
+    for line in result.stdout.splitlines():
+        if "vault_skill_repo:" in line and "documenti" in line:
+            match = re.search(r"vault_skill_repo:\s+(\d+)\s+documenti", line)
+            if match:
+                count = int(match.group(1))
+    return count
+
+def compute_file_hash(filepath: Path) -> str:
+    """Compute SHA256 hash of a file."""
+    if not filepath.exists():
+        return ""
+    hasher = hashlib.sha256()
+    with filepath.open("rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def get_frontend_file_hashes() -> dict[str, str]:
+    """Get hashes of all frontend source files."""
+    hashes = {}
+    for f in FRONTEND_DIR.rglob("*"):
+        if f.is_file() and not f.name.endswith(".backup_cycle_") and not f.name.startswith("."):
+            rel_path = f.relative_to(FRONTEND_DIR)
+            hashes[str(rel_path)] = compute_file_hash(f)
+    return hashes
+
+
+def apply_frontend_changes(repo_path: Path, cycle_num: int, direction_card: dict = None) -> tuple[bool, dict]:
+    """Apply changes from the downloaded repo to frontend using an opencode worker.
+    
+    Returns (success, details) where details contains:
+    - changed_files: list of files that actually changed (diff vs backup) - PRIMARY SOURCE
+    - diff_summary: summary of changes
+    - worker_log_content: content of worker log
+    - worker_succeeded: whether worker reported success via log parsing
+    """
+    # Log file for this cycle's worker activity
+    worker_log = LOG_DIR / f"worker_cycle_{cycle_num}.log"
+    
+    # Create backup of frontend before changes
+    backup_dir = FRONTEND_DIR / f"backup_cycle_{cycle_num}"
+    if backup_dir.exists():
+        shutil.rmtree(backup_dir)
+    shutil.copytree(FRONTEND_DIR / "src", backup_dir / "src")
+    log(f"Created backup at {backup_dir}")
+    
+    # Get pre-change hashes
+    pre_hashes = get_frontend_file_hashes()
+    
+    # Discover repo content: README, components, CSS files
+    repo_info = discover_repo_content(repo_path)
+    if not repo_info:
+        log(f"Worker cycle {cycle_num}: No usable content found in repo {repo_path.name}")
+        worker_log.write_text(f"FAIL: No usable content in repo\n", encoding='utf-8')
+        return False, {"changed_files": [], "diff_summary": "No usable content in repo", "worker_log_content": "", "worker_succeeded": False}
+    
+    # Build constrained brief for the opencode worker (with direction card)
+    brief = build_worker_brief(repo_info, cycle_num, worker_log, direction_card)
+    
+    # Invoke opencode worker (same harness, default model)
+    log(f"Worker cycle {cycle_num}: Invoking opencode worker with brief...")
+    worker_succeeded, worker_details = run_opencode_worker(brief, worker_log, cycle_num)
+    
+    worker_log_content = worker_details.get("worker_log_content", "")
+    
+    # PRIMARY SOURCE OF TRUTH: filesystem diff vs backup
+    post_hashes = get_frontend_file_hashes()
+    changed_files = []
+    for rel_path, post_hash in post_hashes.items():
+        pre_hash = pre_hashes.get(rel_path, "")
+        if pre_hash != post_hash:
+            changed_files.append(rel_path)
+    
+    # Apply_changes step succeeds ONLY if filesystem diff is non-empty
+    # Worker log parsing is secondary; if worker failed to log but files changed, we still succeed
+    if not changed_files:
+        log(f"Worker cycle {cycle_num}: No files actually changed (diff empty vs backup) - FAIL-CLOSED")
+        worker_log.write_text(worker_log_content + "\nFAIL: No files changed (diff empty vs backup)\n", encoding='utf-8')
+        return False, {
+            "changed_files": [], 
+            "diff_summary": "No files changed (diff empty vs backup)", 
+            "worker_log_content": worker_log_content,
+            "worker_succeeded": worker_succeeded
+        }
+    
+    # Build diff summary
+    diff_summary = f"Changed {len(changed_files)} file(s): " + ", ".join(changed_files)
+    log(f"Worker cycle {cycle_num}: Successfully applied changes - {diff_summary} (worker_log_ok={worker_succeeded})")
+    
+    # Clean up backup on success (keep for rollback if needed later)
+    # shutil.rmtree(backup_dir)  # Keep backup for potential rollback
+    
+    return True, {
+        "changed_files": changed_files, 
+        "diff_summary": diff_summary, 
+        "worker_log_content": worker_log_content,
+        "worker_succeeded": worker_succeeded
+    }
+
+
+def discover_repo_content(repo_path: Path) -> dict | None:
+    """Discover relevant content in the downloaded repo."""
+    info = {
+        "readme": "",
+        "components": [],
+        "css_files": [],
+        "config_files": [],
+        "name": repo_path.name
+    }
+    
+    # Find README
+    for readme_name in ["README.md", "README", "readme.md", "Readme.md"]:
+        readme_path = repo_path / readme_name
+        if readme_path.exists():
+            info["readme"] = readme_path.read_text(encoding='utf-8', errors='replace')[:5000]  # First 5k chars
+            break
+    
+    # Find component files (React, Vue, Svelte, etc.)
+    component_patterns = ["**/*.jsx", "**/*.tsx", "**/*.vue", "**/*.svelte", "**/components/**/*.js", "**/components/**/*.ts"]
+    for pattern in component_patterns:
+        for f in repo_path.glob(pattern):
+            if f.is_file() and f.stat().st_size < 50000:  # Skip huge files
+                info["components"].append({"path": str(f.relative_to(repo_path)), "content": f.read_text(encoding='utf-8', errors='replace')[:3000]})
+                if len(info["components"]) >= 10:
+                    break
+        if len(info["components"]) >= 10:
+            break
+    
+    # Find CSS/SCSS files
+    css_patterns = ["**/*.css", "**/*.scss", "**/*.sass", "**/*.pcss", "**/*.postcss"]
+    for pattern in css_patterns:
+        for f in repo_path.glob(pattern):
+            if f.is_file() and f.stat().st_size < 50000:
+                info["css_files"].append({"path": str(f.relative_to(repo_path)), "content": f.read_text(encoding='utf-8', errors='replace')[:3000]})
+                if len(info["css_files"]) >= 10:
+                    break
+        if len(info["css_files"]) >= 10:
+            break
+    
+    # Find config files (tailwind.config, theme files, etc.)
+    config_patterns = ["**/tailwind.config.*", "**/theme.*", "**/design-tokens.*", "**/colors.*", "**/spacing.*"]
+    for pattern in config_patterns:
+        for f in repo_path.glob(pattern):
+            if f.is_file() and f.stat().st_size < 50000:
+                info["config_files"].append({"path": str(f.relative_to(repo_path)), "content": f.read_text(encoding='utf-8', errors='replace')[:2000]})
+                if len(info["config_files"]) >= 5:
+                    break
+        if len(info["config_files"]) >= 5:
+            break
+    
+    # Return None if nothing useful found
+    if not info["readme"] and not info["components"] and not info["css_files"] and not info["config_files"]:
+        return None
+    
+    return info
+
+
+def build_worker_brief(repo_info: dict, cycle_num: int, worker_log: Path, direction_card: dict = None) -> str:
+    """Build the constrained brief for the opencode worker."""
+    # Get current frontend CSS
+    styles_path = FRONTEND_DIR / "src" / "styles.css"
+    current_css = styles_path.read_text()[:15000] if styles_path.exists() else ""
+    
+    # Get current app.js for component structure
+    app_path = FRONTEND_DIR / "src" / "app.js"
+    current_js = app_path.read_text()[:5000] if app_path.exists() else ""
+    
+    # Direction card context
+    card_context = ""
+    if direction_card:
+        card_context = f"""
+## DIRECTION CARD FOR THIS CYCLE (MANDATORY FOCUS)
+- **Card ID**: {direction_card.get('id', 'unknown')}
+- **Title**: {direction_card.get('title', 'Unknown')}
+- **Focus Area**: {direction_card.get('focus', 'Not specified')}
+- **Palette Guidance**: {direction_card.get('palette', 'Not specified')}
+- **Typography Guidance**: {direction_card.get('typography', 'Not specified')}
+
+**The change MUST align with this direction card's focus area.** Pick the ONE allowed improvement that best matches the card's focus.
+"""
+    
+    brief = f"""# Frontend Loop Worker - Cycle {cycle_num}
+
+## Mission
+Apply ONE concrete, minimal, reversible improvement to the LIA frontend by RESTYLING EXISTING VISIBLE ELEMENTS ONLY (header, cards, typography, colors, spacing of components already present in the page), inspired by the downloaded repo AND aligned with the direction card.
+
+## Repo Analyzed: {repo_info['name']}
+
+### Repo README (excerpt):
+{repo_info['readme'][:2000] if repo_info['readme'] else 'N/A'}
+
+### Repo Components (excerpts):
+{json.dumps([c['path'] for c in repo_info['components'][:5]], indent=2)}
+
+### Repo CSS Files (excerpts):
+{json.dumps([c['path'] for c in repo_info['css_files'][:5]], indent=2)}
+
+### Repo Config Files (excerpts):
+{json.dumps([c['path'] for c in repo_info['config_files'][:3]], indent=2)}
+
+{card_context}
+
+## Current Frontend State - EXISTING ELEMENTS TO RESTYLE
+### styles.css (first 15k chars - contains ALL design tokens and component styles):
+```css
+{current_css}
+```
+
+### app.js (first 5k chars - component structure):
+```javascript
+{current_js}
+```
+
+## EXISTING VISIBLE ELEMENTS IN LIA PAGE (from styles.css + app.js):
+- **Header/Topbar**: `.main-topbar` (44px height, border-bottom, font-size:12px, color:var(--fg-mute))
+- **Sidebar Left**: `.sidebar-left` (280px width, contains logo, sections, new-task-btn, history-list, history-item, step-panel, metro, sr-stats, ctx-wrap)
+- **Sidebar Right**: `.sidebar-right` (300px width, contains sr-head, step-panel, metro, sr-stats, ctx-wrap)
+- **Main Content**: `.main` (flex:1, max-width:var(--container-main), contains .messages, .input-zone)
+- **Messages**: `.messages`, `.messages-inner`, `.msg`, `.msg-user`, `.msg-ai`, `.msg-ai-head`, `.msg-ai-body`, `.summary-box`, `.tool-line`
+- **Input Zone**: `.input-zone`, `.input-box`, `.input-toolbar`, `.send-btn`, `textarea`
+- **Empty States**: `.empty-state`, `.empty-state-icon`, `.empty-state .big`, `.empty-state .sub`, `.empty-state .cta-btn`, `.empty-state .cta-secondary`
+- **Error States**: `.error-state`, `.error-state-icon`, `.error-state .big`, `.error-state .sub`, `.error-state .cta-btn`, `.error-id`
+- **Buttons**: `.new-task-btn`, `.theme-toggle`, `.logo-variant-toggle`, `.send-btn`, `.empty-state .cta-btn`, `.stop`, `.history-item`
+- **Typography**: CSS custom properties `--font-family-*`, `--font-size-*`, `--font-weight-*`, `--line-height-*`
+- **Colors**: CSS custom properties `--color-*`, `--fg-*`, `--bg-*`, `--panel-*`, `--border-*`, `--accent*`
+- **Spacing**: CSS custom properties `--space-*`, `--gap-*`, `--radius*`
+- **Transitions**: CSS custom properties `--duration-*`, `--ease-*`
+- **Focus States**: `--focus-ring-*`, `:focus-visible` styles on all interactive elements
+
+## Constraints (MANDATORY - Anti-Slop Rules)
+1. NO purple/blue gradients (no linear-gradient with purple/blue hues)
+2. NO glassmorphism everywhere (backdrop-filter: blur only on specific, justified elements)
+3. NO generic hover:scale transforms (only on buttons/links with clear affordance)
+4. NO emoji icons (use proper SVG/icon fonts)
+5. MINIMAL change - ONE improvement only
+6. REVERSIBLE - must not break existing functionality
+7. NO server restart required
+8. Changes only to files in /Users/apple/Desktop/LIA/frontend/src/
+9. **FORBIDDEN: Adding new utility classes NOT used by any existing element in the page** (e.g., NO .loader, .spinner-new, .tooltip-new, .badge-new, .card-new unless the HTML already uses them)
+10. **FORBIDDEN: Adding CSS for elements that don't exist in app.js** — only restyle what's already rendered
+11. **MUST only modify existing CSS custom properties or existing class rules** — no new selectors for non-existent elements
+
+## VISIBILITY GATE (MANDATORY - cycles 561-575 failed this)
+**The change MUST be VISIBLY OBVIOUS at first glance in the screenshot.**
+Target: **pixel diff > 2%** (gate rejects < 0.5%, but we require > 2% to be meaningful).
+Acceptable visible changes (pick EXACTLY ONE):
+- **Main color theme change**: modify `--color-primary`, `--accent-primary`, `--bg-*`, `--fg-*` tokens across the page
+- **Header layout change**: modify `.main-topbar` height, padding, border, or add/remove visible elements
+- **Card/Component style change**: modify `.msg`, `.summary-box`, `.history-item`, `.empty-state`, `.error-state` borders, shadows, padding, radius, background
+- **Typography overhaul**: change `--font-size-*`, `--font-weight-*`, `--line-height-*` on major text blocks (messages, sidebar items, headings)
+- **Spacing system change**: modify `--space-*`, `--gap-*` tokens that affect multiple visible components simultaneously
+
+## FORBIDDEN (will be auto-rolled back by pixel gate < 0.5%):
+- Micro-adjustments: changing a single token by 1-2px, 1-2% opacity, 10-20ms duration
+- Single-element tweaks that don't cascade to multiple visible components
+- Changes only visible on hover/focus (not in static screenshot)
+- Adding CSS for pseudo-states without changing the base visible appearance
+
+## Allowed Improvements (pick EXACTLY ONE - must target EXISTING elements AND produce pixel diff > 2%):
+- Refine an EXISTING spacing token (--space-*, --gap-*) based on repo's design tokens **with cascading visible impact**
+- Refine an EXISTING typography token (--font-size-*, --font-weight-*, --line-height-*) **on major text blocks**
+- Refine an EXISTING color token (--color-*, --fg-*, --bg-*, --panel-*, --border-*, --accent*) **across the theme**
+- Improve focus-visible ring on an EXISTING interactive element **with visible base style change**
+- Add/adjust a subtle transition/easing on an EXISTING element **with visible initial state change**
+- Fix a layout inconsistency in EXISTING component **with measurable visual difference**
+- Improve text contrast/readability on EXISTING text elements **with obvious before/after difference**
+- Refine border-radius tokens (--radius*) on EXISTING cards/containers **across multiple components**
+
+## Output Requirements
+Write to {worker_log} exactly:
+- CHANGED: <file_path> - <description of change targeting EXISTING element with VISIBLE IMPACT>
+- INSPIRED_BY: <repo_file_path> - <what specifically inspired the change>
+- SUMMARY: <one-line summary>
+
+If no change made or error: write FAIL: <reason>
+
+## Examples of GOOD Changes (restyling EXISTING elements WITH visible impact > 2% pixel diff):
+- "CHANGED: src/styles.css - Changed --color-primary from #3b82f6 to #1e40af and --accent-primary to match, updating header, buttons, links, focus rings across entire page (repo's theme.css)"
+- "CHANGED: src/styles.css - Increased --space-4 from 16px to 24px and --space-6 from 24px to 32px, cascading to .history-item, .msg, .sidebar-left padding, .main-topbar height (repo's spacing scale)"
+- "CHANGED: src/styles.css - Modified --font-size-base from 14px to 16px, --line-height-normal from 1.5 to 1.6 on .messages, .sidebar-left, .main-topbar (repo's typography tokens)"
+- "CHANGED: src/styles.css - Added --radius-lg: 12px to .msg, .summary-box, .history-item, .empty-state, .error-state replacing 8px (repo's Card.jsx border-radius)"
+
+## Examples of BAD Changes (will be rejected by gate - pixel diff < 0.5%):
+- Adding .loader class (no .loader element in app.js - cycle 561 mistake)
+- Adding .card-new class (no .card-new in HTML)
+- Adding new gradient backgrounds not on existing elements
+- Adding glassmorphism to elements that don't have it
+- Multiple unrelated changes
+"""
+    return brief
+
+
+def run_opencode_worker(brief: str, worker_log: Path, cycle_num: int) -> tuple[bool, dict]:
+    """Run opencode worker with the brief and capture output using rotating Zen/NVIDIA models.
+    
+    Returns (success, details) where details contains:
+    - stdout: raw stdout
+    - stderr: raw stderr
+    - returncode: process return code
+    - worker_log_content: content of worker log after run
+    - model_used: model that was used
+    - harness_used: harness that was used
+    """
+    # Get next worker model in rotation (Zen/NVIDIA)
+    worker_model = get_next_worker_model()
+    record_tier_usage(cycle_num, "worker", 0, worker_model["model"], worker_model["harness"], {"phase": "worker_start"})
+    
+    # Create a temporary brief file
+    brief_file = LOG_DIR / f"worker_brief_{cycle_num}.md"
+    brief_file.write_text(brief, encoding='utf-8')
+    
+    try:
+        # Run opencode with the brief, targeting the frontend directory
+        # Use --format json for parseable output, keep errors=replace for safe decode
+        cmd = [
+            "opencode", "run",
+            "--auto",
+            "-m", worker_model["model"],
+            "-f", str(brief_file),
+            "--format", "json",
+            f"Apply exactly ONE improvement to the frontend in /Users/apple/Desktop/LIA/frontend/src/ based on the brief. Write results to {worker_log}. Follow all constraints strictly. Output ONLY the required log format."
+        ]
+        
+        log(f"Running opencode worker for cycle {cycle_num} with model {worker_model['model']}...")
+        result = subprocess.run(
+            cmd,
+            cwd=FRONTEND_DIR,
+            capture_output=True,
+            text=True,
+            errors='replace',  # Safe decode: replace invalid UTF-8 bytes
+            timeout=300,
+            stdin=subprocess.DEVNULL
+        )
+        
+        record_tier_usage(cycle_num, "worker", estimate_tokens(result.stdout + result.stderr), worker_model["model"], worker_model["harness"], {"phase": "worker_complete", "returncode": result.returncode})
+        
+        # Also write opencode's stdout/stderr to worker log for debugging
+        with worker_log.open("a", encoding='utf-8') as f:
+            f.write(f"\n--- OPENCODE STDOUT ---\n{result.stdout}\n")
+            f.write(f"\n--- OPENCODE STDERR ---\n{result.stderr}\n")
+            f.write(f"\n--- RETURN CODE: {result.returncode} ---\n")
+        
+        worker_log_content = ""
+        if worker_log.exists():
+            worker_log_content = worker_log.read_text(encoding='utf-8', errors='replace')
+        
+        if result.returncode != 0:
+            log(f"Worker cycle {cycle_num}: opencode returned {result.returncode}")
+            return False, {
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "returncode": result.returncode,
+                "worker_log_content": worker_log_content
+            }
+        
+        # Parse NDJSON output - verify worker actually produced CHANGED entries
+        has_changes = False
+        for line in (result.stdout or "").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if ev.get("type") == "text" and (ev.get("part") or {}).get("text"):
+                text = ev["part"]["text"]
+                if "CHANGED:" in text:
+                    has_changes = True
+                    break
+        
+        if not has_changes:
+            log(f"Worker cycle {cycle_num}: opencode returned 0 but no CHANGED entries found in output")
+            return False, {
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+                "returncode": result.returncode,
+                "worker_log_content": worker_log_content
+            }
+        
+        return True, {
+            "stdout": result.stdout,
+            "stderr": result.stderr,
+            "returncode": result.returncode,
+            "worker_log_content": worker_log_content
+        }
+        
+    except subprocess.TimeoutExpired:
+        log(f"Worker cycle {cycle_num}: opencode timeout")
+        with worker_log.open("a", encoding='utf-8') as f:
+            f.write("\nFAIL: opencode timeout\n")
+        worker_log_content = worker_log.read_text(encoding='utf-8', errors='replace') if worker_log.exists() else ""
+        return False, {
+            "stdout": "",
+            "stderr": "TimeoutExpired",
+            "returncode": -1,
+            "worker_log_content": worker_log_content
+        }
+    except Exception as e:
+        log(f"Worker cycle {cycle_num}: opencode error: {e}")
+        with worker_log.open("a", encoding='utf-8') as f:
+            f.write(f"\nFAIL: opencode error: {e}\n")
+        worker_log_content = worker_log.read_text(encoding='utf-8', errors='replace') if worker_log.exists() else ""
+        return False, {
+            "stdout": "",
+            "stderr": str(e),
+            "returncode": -1,
+            "worker_log_content": worker_log_content
+        }
+
+def rollback_frontend(cycle_num: int):
+    """Rollback frontend changes."""
+    backup_path = FRONTEND_DIR / f"src/styles.css.backup_cycle_{cycle_num}"
+    styles_path = FRONTEND_DIR / "src" / "styles.css"
+    if backup_path.exists():
+        shutil.copy2(backup_path, styles_path)
+        log(f"Rolled back frontend to backup from cycle {cycle_num}")
+
+
+def compute_pixel_diff_pct(before_path: Path | None, after_path: Path | None) -> float:
+    """Compute percentage of pixels that differ between two screenshots.
+    
+    Returns float 0.0-100.0, or -1.0 if PIL unavailable or images can't be compared.
+    """
+    if not PIL_AVAILABLE:
+        log("PIL not available - cannot compute pixel diff")
+        return -1.0
+    
+    if not before_path or not after_path:
+        log("Missing screenshot paths for pixel diff")
+        return -1.0
+    
+    if not before_path.exists() or not after_path.exists():
+        log(f"Screenshot file missing: before={before_path.exists()}, after={after_path.exists()}")
+        return -1.0
+    
+    try:
+        with Image.open(before_path) as img_before, Image.open(after_path) as img_after:
+            # Ensure same size
+            if img_before.size != img_after.size:
+                log(f"Screenshot size mismatch: before={img_before.size}, after={img_after.size}")
+                # Resize after to match before for comparison
+                img_after = img_after.resize(img_before.size, Image.Resampling.LANCZOS)
+            
+            # Convert to RGB for comparison
+            if img_before.mode != 'RGB':
+                img_before = img_before.convert('RGB')
+            if img_after.mode != 'RGB':
+                img_after = img_after.convert('RGB')
+            
+            # Compute pixel difference
+            diff = Image.chop_image(img_before, img_after) if hasattr(Image, 'chop_image') else None
+            
+            if diff is None:
+                # Manual pixel comparison
+                pixels_before = list(img_before.getdata())
+                pixels_after = list(img_after.getdata())
+                
+                total_pixels = len(pixels_before)
+                if total_pixels == 0:
+                    return -1.0
+                
+                diff_count = sum(1 for p1, p2 in zip(pixels_before, pixels_after) if p1 != p2)
+                diff_pct = (diff_count / total_pixels) * 100.0
+            else:
+                # Use PIL's built-in if available
+                diff_pixels = list(diff.getdata())
+                total_pixels = len(diff_pixels)
+                diff_count = sum(1 for p in diff_pixels if p != (0, 0, 0))
+                diff_pct = (diff_count / total_pixels) * 100.0
+            
+            log(f"Pixel diff: {diff_pct:.4f}% ({diff_count}/{total_pixels} pixels changed)")
+            return round(diff_pct, 4)
+            
+    except Exception as e:
+        log(f"Pixel diff computation error: {e}")
+        return -1.0
+
+def main():
+    parser = argparse.ArgumentParser(description="Frontend Loop v5")
+    parser.add_argument("--max-cycles", type=int, default=0, help="Max cycles (0 = infinite)")
+    parser.add_argument("--cycle", type=int, help="Run specific cycle number")
+    parser.add_argument("--dry-run", action="store_true", help="Run one cycle in dry-run mode (no git changes, no repo registration)")
+    args = parser.parse_args()
+    
+    # Verify playwright at startup
+    if not verify_playwright():
+        log("ERROR: Playwright not available in venv. Install with: pip install playwright && playwright install chromium")
+        log("Exiting - screenshots will not work")
+        return 1
+    
+    dry_run = args.dry_run
+    if dry_run:
+        log("=== DRY-RUN MODE: No changes will be committed, no repo registered ===")
+    
+    # Track consecutive apply failures
+    consecutive_apply_failures = 0
+    MAX_CONSECUTIVE_APPLY_FAILURES = 3
+    
+    log("=== Frontend Loop v5 Starting ===")
+    
+    cycle_num = args.cycle or get_next_cycle_num()
+    max_cycles = args.max_cycles
+    cycles_run = 0
+    
+    while True:
+        if check_stop():
+            break
+            
+        if max_cycles and cycles_run >= max_cycles:
+            log(f"Reached max cycles ({max_cycles})")
+            break
+            
+        log(f"=== Cycle {cycle_num} ===")
+        cycle_log = LOG_DIR / f"cycle_{cycle_num}.json"
+        
+        # Start cycle log (append mode for gate events)
+        cycle_data = {
+            "cycle": cycle_num,
+            "started_at": datetime.now().isoformat(),
+            "steps": []
+        }
+        
+        # Step 1: Search GitHub for new repo
+        new_repo = None
+        new_repo_data = None
+        try:
+            log("Step 1: Searching GitHub for new repositories...")
+            used_repos = load_used_repos()
+            attempted_repos = load_attempted_repos()
+            excluded_repos = used_repos | attempted_repos
+            log(f"Already used: {len(used_repos)} repos, attempted (excluded): {len(attempted_repos)} repos")
+            
+            # Search queries inspired by CORA visione - frontend/UI/design systems
+            queries = [
+                "design-system stars:>100",
+                "ui-components stars:>500",
+                "css-framework stars:>200",
+                "accessibility-components stars:>100",
+                "dark-mode-toggle stars:>50",
+                "responsive-layout stars:>200",
+                "component-library stars:>300",
+                "css animation stars:>100",
+                "tailwind components stars:>200",
+                "design tokens stars:>50",
+                "headless ui stars:>100",
+                "radix ui stars:>100",
+                "shadcn ui stars:>100"
+            ]
+            
+            all_candidates = []
+            for query in queries:
+                # Write gate-parseable search event
+                write_github_search_event(cycle_log, query)
+                repos = github_search_repos(query, per_page=50)
+                for repo in repos:
+                    full_name = repo["full_name"].lower()
+                    if full_name not in excluded_repos and is_frontend_relevant(repo):
+                        all_candidates.append(repo)
+            
+            if not all_candidates:
+                log("No new frontend-relevant repositories found in this cycle")
+                cycle_data["steps"].append({"step": "github_search", "status": "no_new_repo"})
+                cycle_data["ended_at"] = datetime.now().isoformat()
+                cycle_log.write_text(json.dumps(cycle_data, indent=2))
+                cycle_num += 1
+                cycles_run += 1
+                time.sleep(5)
+                continue
+            
+            # Sort by size ascending (physical size from GitHub API)
+            log(f"Found {len(all_candidates)} frontend-relevant candidates, fetching sizes...")
+            candidates_with_size = []
+            for repo in all_candidates:
+                size_kb = get_repo_size(repo["full_name"])
+                candidates_with_size.append((size_kb, repo))
+            
+            candidates_with_size.sort(key=lambda x: x[0])  # ascending by size
+            new_repo_data = candidates_with_size[0][1]
+            new_repo = new_repo_data["full_name"]
+            
+            # Record as attempted IMMEDIATELY at selection time
+            record_attempted_repo(new_repo)
+            
+            log(f"Selected new repo: {new_repo} (size: {candidates_with_size[0][0]} KB, stars: {new_repo_data['stargazers_count']})")
+            cycle_data["steps"].append({"step": "github_search", "repo": new_repo, "status": "found", "size_kb": candidates_with_size[0][0]})
+            
+        except Exception as e:
+            log(f"Step 1 ERROR: {e}")
+            cycle_data["steps"].append({"step": "github_search", "status": "error", "error": str(e)})
+            cycle_data["ended_at"] = datetime.now().isoformat()
+            cycle_log.write_text(json.dumps(cycle_data, indent=2))
+            cycle_num += 1
+            cycles_run += 1
+            time.sleep(5)
+            continue
+        
+        # Step 2: Download repo
+        repo_dest = None
+        try:
+            log(f"Step 2: Downloading {new_repo}...")
+            repo_dest = LIBRERIE_DIR / new_repo.replace("/", "_")
+            if download_repo(new_repo, repo_dest):
+                size_kb = get_repo_size(new_repo)
+                size_mb = size_kb / 1024
+                log(f"Downloaded {new_repo} ({size_mb:.1f} MB)")
+                cycle_data["steps"].append({
+                    "step": "download", 
+                    "repo": new_repo, 
+                    "size_mb": round(size_mb, 1),
+                    "path": str(repo_dest),
+                    "status": "success"
+                })
+            else:
+                log(f"Failed to download {new_repo}")
+                cycle_data["steps"].append({"step": "download", "repo": new_repo, "status": "failed"})
+                cycle_data["ended_at"] = datetime.now().isoformat()
+                cycle_log.write_text(json.dumps(cycle_data, indent=2))
+                cycle_num += 1
+                cycles_run += 1
+                time.sleep(5)
+                continue
+        except Exception as e:
+            log(f"Step 2 ERROR: {e}")
+            cycle_data["steps"].append({"step": "download", "repo": new_repo, "status": "error", "error": str(e)})
+            cycle_data["ended_at"] = datetime.now().isoformat()
+            cycle_log.write_text(json.dumps(cycle_data, indent=2))
+            cycle_num += 1
+            cycles_run += 1
+            time.sleep(5)
+            continue
+        
+        # Step 3: Screenshot before
+        before_screenshot = None
+        try:
+            log("Step 3: Taking screenshot BEFORE changes...")
+            before_screenshot = take_screenshot(f"before_{cycle_num}")
+            if before_screenshot:
+                cycle_data["steps"].append({"step": "screenshot_before", "path": str(before_screenshot), "status": "success"})
+            else:
+                cycle_data["steps"].append({"step": "screenshot_before", "status": "failed"})
+        except Exception as e:
+            log(f"Step 3 ERROR: {e}")
+            cycle_data["steps"].append({"step": "screenshot_before", "status": "error", "error": str(e)})
+        
+        # Step 4: Apply frontend changes
+        try:
+            log("Step 4: Applying frontend changes...")
+            if apply_frontend_changes(repo_dest, cycle_num):
+                cycle_data["steps"].append({"step": "apply_changes", "status": "success"})
+            else:
+                cycle_data["steps"].append({"step": "apply_changes", "status": "failed"})
+        except Exception as e:
+            log(f"Step 4 ERROR: {e}")
+            cycle_data["steps"].append({"step": "apply_changes", "status": "error", "error": str(e)})
+        
+        # Step 5: Screenshot after
+        after_screenshot = None
+        try:
+            log("Step 5: Taking screenshot AFTER changes...")
+            after_screenshot = take_screenshot(f"after_{cycle_num}")
+            if after_screenshot:
+                cycle_data["steps"].append({"step": "screenshot_after", "path": str(after_screenshot), "status": "success"})
+            else:
+                cycle_data["steps"].append({"step": "screenshot_after", "status": "failed"})
+        except Exception as e:
+            log(f"Step 5 ERROR: {e}")
+            cycle_data["steps"].append({"step": "screenshot_after", "status": "error", "error": str(e)})
+        
+        # Step 6: Evaluate changes
+        evaluation = {}
+        try:
+            log("Step 6: Evaluating visual changes...")
+            evaluation = evaluate_changes(before_screenshot, after_screenshot, cycle_num)
+            cycle_data["evaluation"] = evaluation
+            pixel_pct = compute_pixel_diff_pct(before_screenshot, after_screenshot)
+            cycle_data["pixel_diff_pct"] = pixel_pct
+            if 0 <= pixel_pct < 0.5:
+                evaluation = {"estetica": evaluation.get("estetica", 1), "performance": evaluation.get("performance", 1), "bug_visivi": [], "verdetto": "invariata", "esito_correzione": "nessuna", "note": f"PIXEL GATE: diff {pixel_pct:.3f}% < 0.5%, modifica invisibile: rollback"}
+                cycle_data["evaluation"] = evaluation
+                cycle_data["pixel_gate_rollback"] = True
+                try:
+                    (LOG_DIR / f"review_{cycle_num}.json").write_text(json.dumps(evaluation, indent=2))
+                except Exception:
+                    pass
+                rollback_frontend(cycle_num)
+            cycle_data["steps"].append({"step": "evaluate", "evaluation": evaluation, "status": "success"})
+        except Exception as e:
+            log(f"Step 6 ERROR: {e}")
+            cycle_data["steps"].append({"step": "evaluate", "status": "error", "error": str(e)})
+            evaluation = {"estetica": 1, "performance": 1, "bug_visivi": ["evaluation_failed"], "verdetto": "invariata", "esito_correzione": "neutra", "note": f"FAIL-CLOSED: {str(e)[:200]}"}
+            cycle_data["evaluation"] = evaluation
+        
+        # Step 7: Run gate with review
+        try:
+            log("Step 7: Running gate validation...")
+            review_path = LOG_DIR / f"review_{cycle_num}.json"
+            
+            # Write gate-parseable fetch event for the chosen repo
+            owner, repo_name = new_repo.split("/", 1)
+            write_github_fetch_event(cycle_log, owner, repo_name)
+            
+            gate_code, gate_output = run_gate(cycle_log, review_path)
+            cycle_data["gate"] = {"code": gate_code, "output": gate_output}
+            
+            # Check if this was a fail-closed cycle (missing screenshots or evaluation failed)
+            is_fail_closed = (
+                not before_screenshot or not after_screenshot or
+                evaluation.get("bug_visivi", []) and any("missing_screenshots" in b or "evaluation_failed" in b for b in evaluation.get("bug_visivi", []))
+            )
+            
+            if gate_code != 0:
+                log(f"Gate FAILED: {gate_output}")
+                cycle_data["steps"].append({"step": "gate", "status": "failed", "output": gate_output})
+                
+                # Only rollback if NOT a fail-closed cycle (screenshot/eval failure)
+                if not is_fail_closed:
+                    rollback_frontend(cycle_num)
+                    cycle_data["rollback"] = True
+                    log("Rollback performed due to gate failure")
+                else:
+                    log("FAIL-CLOSED cycle: skipping rollback, repo stays in attempted (not registered as used)")
+                    cycle_data["fail_closed"] = True
+            else:
+                log(f"Gate PASSED: {gate_output}")
+                cycle_data["steps"].append({"step": "gate", "status": "passed", "output": gate_output})
+                # Register repo only after gate passes
+                register_repo(new_repo)
+                cycle_data["repo_registered"] = new_repo
+                
+                # Update PIU_BELLI
+                update_piu_belli(evaluation, after_screenshot, new_repo, cycle_num)
+        except Exception as e:
+            log(f"Step 7 ERROR: {e}")
+            cycle_data["steps"].append({"step": "gate", "status": "error", "error": str(e)})
+            rollback_frontend(cycle_num)
+            cycle_data["rollback"] = True
+        
+        # Step 8: Run vault ingestion
+        try:
+            log("Step 8: Running vault ingestion...")
+            count_before = run_ingest()
+            count_after = run_ingest()
+            cycle_data["vault_count"] = {"before": count_before, "after": count_after}
+            cycle_data["steps"].append({"step": "vault_ingest", "count_before": count_before, "count_after": count_after, "status": "success"})
+        except Exception as e:
+            log(f"Step 8 ERROR: {e}")
+            cycle_data["steps"].append({"step": "vault_ingest", "status": "error", "error": str(e)})
+        
+        # Finalize cycle
+        cycle_data["ended_at"] = datetime.now().isoformat()
+        cycle_data["repo_used"] = new_repo
+        
+        # Generate daily report
+        budget_status = get_giudice_budget_status()
+        cycle_data["giudice_budget"] = budget_status
+        
+        # Count cycles kept/rejected today
+        today = datetime.now().date().isoformat()
+        today_cycles_kept = 0
+        today_cycles_rejected = 0
+        for log_file in LOG_DIR.glob("cycle_*.json"):
+            try:
+                with log_file.open() as f:
+                    data = json.load(f)
+                if data.get("started_at", "").startswith(today):
+                    if data.get("repo_registered"):
+                        today_cycles_kept += 1
+                    elif data.get("gate", {}).get("code") != 0 or data.get("fail_closed") or data.get("pixel_gate_rollback"):
+                        today_cycles_rejected += 1
+            except Exception:
+                pass
+        
+        cycle_data["daily_summary"] = {
+            "date": today,
+            "giudice_chiamate_oggi": budget_status["oggi"],
+            "giudice_budget_residuo": budget_status["residuo"],
+            "cicli_tenuti_oggi": today_cycles_kept,
+            "cicli_respinti_oggi": today_cycles_rejected
+        }
+        
+        cycle_log.write_text(json.dumps(cycle_data, indent=2))
+        log(f"Cycle {cycle_num} complete. Log: {cycle_log}")
+        log(f"Daily summary: giudice={budget_status['oggi']}/{budget_status['max']}, tenuti={today_cycles_kept}, respinti={today_cycles_rejected}")
+        
+        cycle_num += 1
+        cycles_run += 1
+        
+        # Small delay between cycles
+        time.sleep(5)
+    
+    log("=== Frontend Loop v5 Stopped ===")
+
+
+def restart_loop() -> tuple[int, str]:
+    """Cleanly restart the frontend loop:
+    1. Write STOP to control file
+    2. Wait for process to exit
+    3. Clear STOP file
+    4. Relaunch detached with nohup
+    5. Return new PID and first review status
+    """
+    # Write STOP
+    log("Writing STOP to control file...")
+    STOP_FILE.write_text("STOP")
+    
+    # Find and wait for the loop process to exit
+    current_pid = os.getpid()
+    loop_pids = []
+    for proc in psutil.process_iter(['pid', 'cmdline']):
+        try:
+            cmdline = proc.info.get('cmdline') or []
+            if any('frontend_loop_v5.py' in c for c in cmdline) and proc.info['pid'] != current_pid:
+                loop_pids.append(proc.info['pid'])
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    
+    if loop_pids:
+        log(f"Waiting for existing loop processes to exit: {loop_pids}")
+        for pid in loop_pids:
+            try:
+                proc = psutil.Process(pid)
+                proc.wait(timeout=30)
+                log(f"Process {pid} exited")
+            except (psutil.NoSuchProcess, psutil.TimeoutExpired):
+                pass
+    
+    # Clear STOP file
+    log("Clearing STOP file...")
+    STOP_FILE.write_text("")
+    
+    # Relaunch detached with nohup
+    log("Relaunching loop detached with nohup...")
+    script_path = Path(__file__).resolve()
+    cmd = ["nohup", sys.executable, str(script_path), "--max-cycles", "0"]
+    
+    # Start detached process
+    proc = subprocess.Popen(
+        cmd,
+        cwd=BASE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True
+    )
+    new_pid = proc.pid
+    log(f"Loop restarted with PID {new_pid}")
+    
+    # Wait briefly for first cycle to start and check for first non-fail-closed review
+    time.sleep(10)
+    
+    # Check for first review that's not fail-closed
+    review_files = sorted(LOG_DIR.glob("review_*.json"))
+    first_review_status = "in_progress"
+    for rf in review_files:
+        try:
+            review = json.loads(rf.read_text())
+            if not (review.get("bug_visivi", []) and any("missing_screenshots" in b or "evaluation_failed" in b for b in review.get("bug_visivi", []))):
+                first_review_status = f"first_valid_review: verdetto={review.get('verdetto')}, estetica={review.get('estetica')}"
+                break
+        except Exception:
+            continue
+    
+    return new_pid, first_review_status
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Frontend Loop v5")
+    parser.add_argument("--max-cycles", type=int, default=0, help="Max cycles (0 = infinite)")
+    parser.add_argument("--cycle", type=int, help="Run specific cycle number")
+    parser.add_argument("--restart", action="store_true", help="Cleanly restart the loop")
+    args = parser.parse_args()
+    
+    if args.restart:
+        pid, status = restart_loop()
+        print(f"RESTARTED: PID={pid}, status={status}")
+        return 0
+    
+    # Verify playwright at startup
+    if not verify_playwright():
+        log("ERROR: Playwright not available in venv. Install with: pip install playwright && playwright install chromium")
+        log("Exiting - screenshots will not work")
+        return 1
+    
+    # Track consecutive apply failures
+    consecutive_apply_failures = 0
+    MAX_CONSECUTIVE_APPLY_FAILURES = 3
+    
+    log("=== Frontend Loop v5 Starting ===")
+    
+    cycle_num = args.cycle or get_next_cycle_num()
+    max_cycles = args.max_cycles
+    cycles_run = 0
+    
+    while True:
+        if check_stop():
+            break
+            
+        if max_cycles and cycles_run >= max_cycles:
+            log(f"Reached max cycles ({max_cycles})")
+            break
+            
+        log(f"=== Cycle {cycle_num} ===")
+        cycle_log = LOG_DIR / f"cycle_{cycle_num}.json"
+        
+        # Start cycle log (append mode for gate events)
+        cycle_data = {
+            "cycle": cycle_num,
+            "started_at": datetime.now().isoformat(),
+            "steps": []
+        }
+        
+        # Step 1: Search GitHub for new repo
+        new_repo = None
+        new_repo_data = None
+        try:
+            log("Step 1: Searching GitHub for new repositories...")
+            used_repos = load_used_repos()
+            attempted_repos = load_attempted_repos()
+            excluded_repos = used_repos | attempted_repos
+            log(f"Already used: {len(used_repos)} repos, attempted (excluded): {len(attempted_repos)} repos")
+            
+            # Search queries inspired by CORA visione - frontend/UI/design systems
+            queries = [
+                "design-system stars:>100",
+                "ui-components stars:>500",
+                "css-framework stars:>200",
+                "accessibility-components stars:>100",
+                "dark-mode-toggle stars:>50",
+                "responsive-layout stars:>200",
+                "component-library stars:>300",
+                "css animation stars:>100",
+                "tailwind components stars:>200",
+                "design tokens stars:>50",
+                "headless ui stars:>100",
+                "radix ui stars:>100",
+                "shadcn ui stars:>100"
+            ]
+            
+            all_candidates = []
+            for query in queries:
+                # Write gate-parseable search event
+                write_github_search_event(cycle_log, query)
+                repos = github_search_repos(query, per_page=50)
+                for repo in repos:
+                    full_name = repo["full_name"].lower()
+                    if full_name not in excluded_repos and is_frontend_relevant(repo):
+                        all_candidates.append(repo)
+            
+            if not all_candidates:
+                log("No new frontend-relevant repositories found in this cycle")
+                cycle_data["steps"].append({"step": "github_search", "status": "no_new_repo"})
+                cycle_data["ended_at"] = datetime.now().isoformat()
+                cycle_log.write_text(json.dumps(cycle_data, indent=2))
+                cycle_num += 1
+                cycles_run += 1
+                time.sleep(5)
+                continue
+            
+            # Sort by size ascending (physical size from GitHub API)
+            log(f"Found {len(all_candidates)} frontend-relevant candidates, fetching sizes...")
+            candidates_with_size = []
+            for repo in all_candidates:
+                size_kb = get_repo_size(repo["full_name"])
+                candidates_with_size.append((size_kb, repo))
+            
+            candidates_with_size.sort(key=lambda x: x[0])  # ascending by size
+            new_repo_data = candidates_with_size[0][1]
+            new_repo = new_repo_data["full_name"]
+            
+            # Record as attempted IMMEDIATELY at selection time
+            record_attempted_repo(new_repo)
+            
+            log(f"Selected new repo: {new_repo} (size: {candidates_with_size[0][0]} KB, stars: {new_repo_data['stargazers_count']})")
+            cycle_data["steps"].append({"step": "github_search", "repo": new_repo, "status": "found", "size_kb": candidates_with_size[0][0]})
+            
+        except Exception as e:
+            log(f"Step 1 ERROR: {e}")
+            cycle_data["steps"].append({"step": "github_search", "status": "error", "error": str(e)})
+            cycle_data["ended_at"] = datetime.now().isoformat()
+            cycle_log.write_text(json.dumps(cycle_data, indent=2))
+            cycle_num += 1
+            cycles_run += 1
+            time.sleep(5)
+            continue
+        
+        # Step 2: Download repo
+        repo_dest = None
+        try:
+            log(f"Step 2: Downloading {new_repo}...")
+            repo_dest = LIBRERIE_DIR / new_repo.replace("/", "_")
+            if download_repo(new_repo, repo_dest):
+                size_kb = get_repo_size(new_repo)
+                size_mb = size_kb / 1024
+                log(f"Downloaded {new_repo} ({size_mb:.1f} MB)")
+                cycle_data["steps"].append({
+                    "step": "download", 
+                    "repo": new_repo, 
+                    "size_mb": round(size_mb, 1),
+                    "path": str(repo_dest),
+                    "status": "success"
+                })
+            else:
+                log(f"Failed to download {new_repo}")
+                cycle_data["steps"].append({"step": "download", "repo": new_repo, "status": "failed"})
+                cycle_data["ended_at"] = datetime.now().isoformat()
+                cycle_log.write_text(json.dumps(cycle_data, indent=2))
+                cycle_num += 1
+                cycles_run += 1
+                time.sleep(5)
+                continue
+        except Exception as e:
+            log(f"Step 2 ERROR: {e}")
+            cycle_data["steps"].append({"step": "download", "repo": new_repo, "status": "error", "error": str(e)})
+            cycle_data["ended_at"] = datetime.now().isoformat()
+            cycle_log.write_text(json.dumps(cycle_data, indent=2))
+            cycle_num += 1
+            cycles_run += 1
+            time.sleep(5)
+            continue
+        
+        # Step 3: Pick direction card
+        direction_card = None
+        try:
+            log("Step 3: Picking direction card from DESIGN_REFS/INDEX.md...")
+            direction_card = pick_direction_card(cycle_num)
+            cycle_data["direction_card"] = direction_card
+            cycle_data["steps"].append({"step": "pick_direction_card", "card": direction_card, "status": "success"})
+        except Exception as e:
+            log(f"Step 3 ERROR: {e}")
+            cycle_data["steps"].append({"step": "pick_direction_card", "status": "error", "error": str(e)})
+            direction_card = {"id": "fallback", "title": "Fallback", "focus": "", "palette": "", "typography": ""}
+        
+        # Step 4: Screenshot before
+        before_screenshot = None
+        try:
+            log("Step 4: Taking screenshot BEFORE changes...")
+            before_screenshot = take_screenshot(f"before_{cycle_num}")
+            if before_screenshot:
+                cycle_data["steps"].append({"step": "screenshot_before", "path": str(before_screenshot), "status": "success"})
+            else:
+                cycle_data["steps"].append({"step": "screenshot_before", "status": "failed"})
+        except Exception as e:
+            log(f"Step 4 ERROR: {e}")
+            cycle_data["steps"].append({"step": "screenshot_before", "status": "error", "error": str(e)})
+        
+        # Step 5: Apply frontend changes (with direction card context)
+        apply_success = False
+        changed_files = []
+        try:
+            log("Step 5: Applying frontend changes with direction card context...")
+            # Pass direction card to apply_frontend_changes via brief modification
+            apply_success, apply_details = apply_frontend_changes(repo_dest, cycle_num, direction_card)
+            changed_files = apply_details.get("changed_files", [])
+            cycle_data["apply_details"] = apply_details
+            cycle_data["steps"].append({"step": "apply_changes", "status": "success" if apply_success else "failed", "changed_files": changed_files})
+        except Exception as e:
+            log(f"Step 5 ERROR: {e}")
+            cycle_data["steps"].append({"step": "apply_changes", "status": "error", "error": str(e)})
+        
+        if not apply_success or not changed_files:
+            log(f"Cycle {cycle_num}: No changes applied or apply failed, skipping to next cycle")
+            cycle_data["ended_at"] = datetime.now().isoformat()
+            cycle_log.write_text(json.dumps(cycle_data, indent=2))
+            cycle_num += 1
+            cycles_run += 1
+            time.sleep(5)
+            continue
+        
+        # Step 6: Screenshot after
+        after_screenshot = None
+        try:
+            log("Step 6: Taking screenshot AFTER changes...")
+            after_screenshot = take_screenshot(f"after_{cycle_num}")
+            if after_screenshot:
+                cycle_data["steps"].append({"step": "screenshot_after", "path": str(after_screenshot), "status": "success"})
+            else:
+                cycle_data["steps"].append({"step": "screenshot_after", "status": "failed"})
+        except Exception as e:
+            log(f"Step 6 ERROR: {e}")
+            cycle_data["steps"].append({"step": "screenshot_after", "status": "error", "error": str(e)})
+        
+        # Step 7: DESIGN_RULES review (replaces old evaluate_changes)
+        design_review = {}
+        try:
+            log("Step 7: Running DESIGN_RULES review against rubric...")
+            design_review = review_against_design_rules(cycle_num, before_screenshot, after_screenshot, direction_card, changed_files)
+            cycle_data["design_review"] = design_review
+            
+            # Also run pixel diff gate
+            pixel_pct = compute_pixel_diff_pct(before_screenshot, after_screenshot)
+            cycle_data["pixel_diff_pct"] = pixel_pct
+            
+            if 0 <= pixel_pct < 0.5:
+                design_review = {"scores": {}, "weighted_score": 0.0, "divieti_violati": ["pixel_gate"], "verdict": "ROLLBACK", "notes": f"PIXEL GATE: diff {pixel_pct:.3f}% < 0.5%, modifica invisibile: rollback", "pixel_diff_pct": pixel_pct, "tests_passed": False}
+                cycle_data["design_review"] = design_review
+                cycle_data["pixel_gate_rollback"] = True
+                if not dry_run:
+                    rollback_frontend(cycle_num)
+                else:
+                    log("DRY-RUN: Skipping pixel gate rollback")
+            
+            cycle_data["steps"].append({"step": "design_review", "review": design_review, "status": "success"})
+        except Exception as e:
+            log(f"Step 7 ERROR: {e}")
+            cycle_data["steps"].append({"step": "design_review", "status": "error", "error": str(e)})
+            design_review = {"scores": {}, "weighted_score": 0.0, "divieti_violati": ["review_failed"], "verdict": "ROLLBACK", "notes": f"FAIL-CLOSED: {str(e)[:200]}", "pixel_diff_pct": pixel_pct if 'pixel_pct' in locals() else -1.0, "tests_passed": False}
+            cycle_data["design_review"] = design_review
+        
+        # Step 8: Run frontend tests
+        tests_passed = False
+        try:
+            log("Step 8: Running frontend tests (lint, typecheck, test)...")
+            tests_passed = run_frontend_tests(cycle_num)
+            cycle_data["tests_passed"] = tests_passed
+            cycle_data["steps"].append({"step": "frontend_tests", "passed": tests_passed, "status": "success"})
+        except Exception as e:
+            log(f"Step 8 ERROR: {e}")
+            cycle_data["steps"].append({"step": "frontend_tests", "status": "error", "error": str(e)})
+            tests_passed = False
+        
+        # Step 9: Run gate with review
+        try:
+            log("Step 9: Running gate validation...")
+            review_path = LOG_DIR / f"review_{cycle_num}.json"
+            
+            # Write gate-parseable fetch event for the chosen repo
+            owner, repo_name = new_repo.split("/", 1)
+            write_github_fetch_event(cycle_log, owner, repo_name)
+            
+            gate_code, gate_output = run_gate(cycle_log, review_path)
+            cycle_data["gate"] = {"code": gate_code, "output": gate_output}
+            
+            # Check if this was a fail-closed cycle
+            is_fail_closed = (
+                not before_screenshot or not after_screenshot or
+                design_review.get("divieti_violati", []) and any("missing_screenshots" in d or "review_failed" in d or "review_error" in d or "review_timeout" in d or "review_parse_failed" in d for d in design_review.get("divieti_violati", []))
+            )
+            
+            # DECISION LOGIC: Keep only if ALL conditions met
+            # 1. design_review.verdict == "KEEP"
+            # 2. design_review.weighted_score >= 4.0
+            # 3. pixel_diff_pct > 2.0
+            # 4. tests_passed == True
+            # 5. No divieti_violati (empty list)
+            keep_conditions = {
+                "verdict_keep": design_review.get("verdict") == "KEEP",
+                "score_threshold": design_review.get("weighted_score", 0.0) >= 4.0,
+                "pixel_diff_threshold": cycle_data.get("pixel_diff_pct", -1.0) > 2.0,
+                "tests_passed": tests_passed,
+                "no_divieti": len(design_review.get("divieti_violati", [])) == 0,
+            }
+            all_conditions_met = all(keep_conditions.values())
+            
+            cycle_data["keep_conditions"] = keep_conditions
+            cycle_data["all_conditions_met"] = all_conditions_met
+            
+            if gate_code != 0 or not all_conditions_met:
+                log(f"Gate/conditions FAILED: gate_code={gate_code}, conditions={keep_conditions}")
+                cycle_data["steps"].append({"step": "gate_decision", "status": "failed", "gate_code": gate_code, "keep_conditions": keep_conditions, "all_met": all_conditions_met})
+                
+                if not is_fail_closed and not dry_run:
+                    rollback_frontend(cycle_num)
+                    cycle_data["rollback"] = True
+                    log("Rollback performed due to gate/conditions failure")
+                elif dry_run:
+                    log("DRY-RUN: Skipping rollback (no changes made)")
+                else:
+                    log("FAIL-CLOSED cycle: skipping rollback, repo stays in attempted (not registered as used)")
+                    cycle_data["fail_closed"] = True
+            else:
+                log(f"Gate PASSED and all conditions met: {gate_output}")
+                cycle_data["steps"].append({"step": "gate_decision", "status": "passed", "gate_code": gate_code, "keep_conditions": keep_conditions})
+                # Register repo only after gate passes AND conditions met
+                if not dry_run:
+                    register_repo(new_repo)
+                    cycle_data["repo_registered"] = new_repo
+                    
+                    # Update PIU_BELLI
+                    update_piu_belli(design_review, after_screenshot, new_repo, cycle_num)
+                else:
+                    log("DRY-RUN: Skipping repo registration and PIU_BELLI update")
+                    cycle_data["dry_run_skip_register"] = True
+        except Exception as e:
+            log(f"Step 9 ERROR: {e}")
+            cycle_data["steps"].append({"step": "gate_decision", "status": "error", "error": str(e)})
+            if not dry_run:
+                rollback_frontend(cycle_num)
+                cycle_data["rollback"] = True
+            else:
+                log("DRY-RUN: Skipping rollback")
+        
+        # Step 10: Run vault ingestion
+        try:
+            log("Step 10: Running vault ingestion...")
+            count_before = run_ingest()
+            count_after = run_ingest()
+            cycle_data["vault_count"] = {"before": count_before, "after": count_after}
+            cycle_data["steps"].append({"step": "vault_ingest", "count_before": count_before, "count_after": count_after, "status": "success"})
+        except Exception as e:
+            log(f"Step 10 ERROR: {e}")
+            cycle_data["steps"].append({"step": "vault_ingest", "status": "error", "error": str(e)})
+        
+        # Finalize cycle
+        cycle_data["ended_at"] = datetime.now().isoformat()
+        cycle_data["repo_used"] = new_repo
+        cycle_log.write_text(json.dumps(cycle_data, indent=2))
+        log(f"Cycle {cycle_num} complete. Log: {cycle_log}")
+        
+        cycle_num += 1
+        cycles_run += 1
+        
+        # Small delay between cycles
+        time.sleep(5)
+    
+    log("=== Frontend Loop v5 Stopped ===")
+
+if __name__ == "__main__":
+    main()

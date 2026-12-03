@@ -12,4 +12,7 @@
       let sidebarCollapsed = false;
       try { sidebarCollapsed = localStorage.getItem('lia-sidebar-collapsed') === '1'; } catch {}
       document.documentElement.setAttribute('data-sidebar', sidebarCollapsed ? 'collapsed' : 'expanded');
+      let pipelineCollapsed = false;
+      try { pipelineCollapsed = localStorage.getItem('lia-pipeline-collapsed') === '1'; } catch {}
+      document.documentElement.setAttribute('data-pipeline', pipelineCollapsed ? 'collapsed' : 'expanded');
     })();

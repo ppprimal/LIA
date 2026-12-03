@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
+const gestioneContesto = require('./gestione_contesto');
 
 let registryCache = null;
 let registryCachePath = null;
@@ -292,4 +293,77 @@ async function comandoWorker(decision, prompt, options = {}) {
     });
 }
 
-module.exports = { loadRegistry, runHarness, sanitizeOutput, buildWorkerCommand, comandoWorker };
+function estimateContextTokens(cronologia, modelName) {
+    if (!Array.isArray(cronologia) || cronologia.length === 0) return 0;
+    const fullText = cronologia.map(m => m.contenuto || '').join('\n');
+    return gestioneContesto.stimaToken(fullText);
+}
+
+async function maybeCompactContext(cronologia, modelName, taskLabel) {
+    if (!Array.isArray(cronologia) || cronologia.length === 0) return cronologia;
+
+    const tokenStimati = estimateContextTokens(cronologia, modelName);
+    const finestraModello = await gestioneContesto.getModelWindow(modelName);
+
+    if (!gestioneContesto.deveCompattare({ tokenStimati, finestraModello })) {
+        return cronologia;
+    }
+
+    const compactionResult = await gestioneContesto.compatta({ cronologia, modelloCompattatore: null });
+    const newCronologia = gestioneContesto.applyCompaction(cronologia, compactionResult);
+
+    const tokenDopo = estimateContextTokens(newCronologia, modelName);
+    await gestioneContesto.registraCompattazione({
+        task: taskLabel,
+        tokenPrima: tokenStimati,
+        tokenDopo,
+        modelloCompattatore: compactionResult.riassunto?.modello_compattatore || 'auto',
+        fallbackMeccanico: compactionResult.riassunto?.errori_aperti?.some(e => e.includes('fallback meccanico')) || false,
+        cronologiaLength: cronologia.length
+    }).catch(e => console.error('[runner] registraCompattazione failed:', e.message));
+
+    return newCronologia;
+}
+
+async function runHarnessWithContext(name, prompt, options = {}) {
+    const { timeoutMs, registry, spawnFn, cronologia, modelName, taskLabel } = options;
+    const reg = registry || loadRegistry();
+    const harness = reg.harnesses?.[name];
+    if (!harness) {
+        return { status: 'not_found', output: '', duration_ms: 0, exit_code: null };
+    }
+
+    let currentCronologia = cronologia || [];
+    let currentPrompt = prompt;
+
+    if (currentCronologia.length > 0) {
+        currentCronologia = await maybeCompactContext(currentCronologia, modelName || name, taskLabel || `harness:${name}`);
+    }
+
+    const fullPrompt = currentCronologia.length > 0
+        ? currentCronologia.map(m => `[${m.ruolo}] ${m.contenuto}`).join('\n\n') + '\n\n' + prompt
+        : prompt;
+
+    return runHarness(name, fullPrompt, { timeoutMs, registry: reg, spawnFn });
+}
+
+async function comandoWorkerWithContext(decision, prompt, options = {}) {
+    const { timeoutMs, registry, spawnFn, cronologia, modelName, taskLabel } = options;
+    const reg = registry || loadRegistry();
+
+    let currentCronologia = cronologia || [];
+    let currentPrompt = prompt;
+
+    if (currentCronologia.length > 0) {
+        const harnessName = decision.harness || 'opencode';
+        currentCronologia = await maybeCompactContext(currentCronologia, modelName || harnessName, taskLabel || `worker:${decision.harness}`);
+    }
+
+    const fullPrompt = currentCronologia.length > 0
+        ? currentCronologia.map(m => `[${m.ruolo}] ${m.contenuto}`).join('\n\n') + '\n\n' + prompt
+        : prompt;
+
+    return comandoWorker(decision, fullPrompt, { timeoutMs, registry: reg, spawnFn });
+}
+
+module.exports = { loadRegistry, runHarness, sanitizeOutput, buildWorkerCommand, comandoWorker, runHarnessWithContext, comandoWorkerWithContext, estimateContextTokens, maybeCompactContext };

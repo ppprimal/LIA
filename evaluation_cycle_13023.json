@@ -1,0 +1,9 @@
+{
+  "scores": {"leggibilità": 4, "gerarchia": 4, "densità": 4, "coerenza": 5, "identità": 4},
+  "weighted_score": 4.15,
+  "divieti_violati": ["D2"],
+  "verdict": "ROLLBACK",
+  "notes": "D2 violation: backdrop-filter:blur(4px) used on .cmd-palette-overlay with rgba(0,0,0,0.5) background. Scores: Leggibilità 4/5 (good contrast #eef2f8 on #0f1115, token-based font sizes, column width not fully verifiable from CSS). Gerarchia 4/5 (organized CSS token system for font sizes/weights using --font-size-* and font-weight tokens, heading structure not fully verifiable without HTML). Densità 4/5 (functional whitespace using 4px-spacing scale, sr-stats display:none reduces density, card padding uses var(--space-*) tokens). Coerenza 5/5 (excellent CSS variable token usage throughout, consistent component patterns, motion language respects prefers-reduced-motion, --accent:#4ec9b0 as single semantic accent). Identità 4/5 (clear LIA design language with specific tokens, removal of decorative elements, functional focus over ornamentation). Global weighted score 4.15 ≥ 4.0 threshold, pixel diff 26.769% > 2%, but D2 violation triggers automatic ROLLBACK.",
+  "pixel_diff_pct": 26.769,
+  "tests_passed": false
+}

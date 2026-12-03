@@ -57,6 +57,18 @@ def main():
         except Exception as e:
             print(f"GATE_FAIL review: JSON non valido: {e}")
             return 5
+        if "weighted_score" in r or "verdict" in r:
+            # Formato v5 (design_review del frontend_loop_v5)
+            ok = (
+                isinstance(r.get("weighted_score"), (int, float)) and 0 <= r["weighted_score"] <= 5
+                and r.get("verdict") in ("KEEP", "ROLLBACK")
+                and isinstance(r.get("divieti_violati"), list)
+            )
+            if not ok:
+                print("GATE_FAIL review v5: campi mancanti o fuori scala")
+                return 5
+            print(f"REVIEW_OK v5 verdict={r['verdict']} score={r['weighted_score']}")
+            return 0
         ok = (
             isinstance(r.get("estetica"), (int, float)) and 1 <= r["estetica"] <= 10
             and isinstance(r.get("performance"), (int, float)) and 1 <= r["performance"] <= 10

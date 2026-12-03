@@ -1,0 +1,3 @@
+{"dedup_key":"quanto sei|claude|muse-wonder","task":"quanto sei","harness":"claude","model":"muse-wonder","outcome":"ok","response":"io sono LIA","created_at":"1970-01-01T00:50:00.000Z","blocked_until":0}
+{"dedup_key":"ping|opencode|any","task":"ping","harness":"opencode","model":"any","outcome":"ok","response":"pong","created_at":"2026-12-03T00:59:14.722Z","blocked_until":0}
+{"dedup_key":"ciao lia come stai|opencode|any","task":"ciao lia come stai","harness":"opencode","model":"any","outcome":"ok","response":"Ciao! Tutto bene, grazie. E tu? Come posso aiutarti oggi?","created_at":"2026-12-03T11:12:22.474Z","blocked_until":0}

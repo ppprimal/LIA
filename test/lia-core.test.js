@@ -87,8 +87,8 @@ describe('validateRouterChoice new harnesses', () => {
     assert.strictEqual(validateRouterChoice('{"harness":"cursor"}', 'task'), null);
   });
 
-  it('accepts antigravity harness', () => {
-    assert.strictEqual(validateRouterChoice('{"harness":"antigravity"}', 'task').harness, 'antigravity');
+  it('accepts vscode harness', () => {
+    assert.strictEqual(validateRouterChoice('{"harness":"vscode"}', 'task').harness, 'vscode');
   });
 
   it('accepts claude harness', () => {
@@ -1203,7 +1203,7 @@ describe('MCP Registry (Tranche 3)', () => {
     }
   });
 
-  it('listMcpTools returns error for remote server without spawn', async () => {
+  it('listMcpTools returns clear 401 for remote server without auth (no crash)', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lia-mcp-remote-'));
     const registryPath = path.join(tmpDir, 'mcp_servers.json');
     try {
@@ -1220,10 +1220,69 @@ describe('MCP Registry (Tranche 3)', () => {
         const result = await listMcpTools('remote-one');
         assert.strictEqual(result.server, 'remote-one');
         assert.deepStrictEqual(result.tools, []);
-        assert.strictEqual(result.error, 'remote non supportato in questa slice');
+        assert.ok(result.error);
+        assert.ok(result.error.includes('401'), 'expected clear 401 error, got: ' + result.error);
+        assert.ok(result.error.includes('non configurata'), 'expected auth-missing message, got: ' + result.error);
+        assert.strictEqual(result.statusCode, 401);
       } finally {
         if (originalEnv === undefined) delete process.env.LIA_MCP_REGISTRY;
         else process.env.LIA_MCP_REGISTRY = originalEnv;
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('listMcpTools performs Streamable HTTP against a mock remote server', async () => {
+    const http = await import('node:http');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lia-mcp-remote-http-'));
+    let sessionId = null;
+    let calls = 0;
+    const server = http.createServer((req, res) => {
+      calls++;
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        res.setHeader('content-type', 'text/event-stream');
+        if (sessionId) res.setHeader('Mcp-Session-Id', sessionId);
+        if (!sessionId && req.headers['mcp-session-id']) sessionId = req.headers['mcp-session-id'];
+        if (!sessionId) sessionId = 'sess-' + Date.now();
+        const method = JSON.parse(body || '{}').method;
+        if (method === 'initialize') {
+          res.end('event: initialized\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock","version":"1.0.0"}}}\n\n');
+        } else if (method === 'notifications/initialized') {
+          res.end('ok\n');
+        } else if (method === 'tools/list') {
+          res.end('event: tools\ndata: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"mock_tool","description":"A mock tool exposed via Streamable HTTP"}]}}\n\n');
+        } else {
+          res.statusCode = 400;
+          res.end('{"jsonrpc":"2.0","error":{"code":-32601,"message":"method not found"}}');
+        }
+      });
+    });
+    try {
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = server.address().port;
+      const registryPath = path.join(tmpDir, 'mcp_servers.json');
+      const registry = {
+        mcpServers: {
+          'remote-mock': { type: 'remote', url: 'http://127.0.0.1:' + port + '/mcp', enabled: true, headers: { 'Authorization': 'Bearer TEST_TOKEN' } }
+        }
+      };
+      fs.writeFileSync(registryPath, JSON.stringify(registry), 'utf8');
+      const originalEnv = process.env.LIA_MCP_REGISTRY;
+      process.env.LIA_MCP_REGISTRY = registryPath;
+      try {
+        const result = await listMcpTools('remote-mock', 10000);
+        assert.strictEqual(result.server, 'remote-mock');
+        assert.ok(Array.isArray(result.tools));
+        assert.strictEqual(result.tools.length, 1);
+        assert.strictEqual(result.tools[0].name, 'mock_tool');
+        assert.ok(!result.error, 'unexpected error: ' + result.error);
+      } finally {
+        if (originalEnv === undefined) delete process.env.LIA_MCP_REGISTRY;
+        else process.env.LIA_MCP_REGISTRY = originalEnv;
+        server.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1384,7 +1443,7 @@ describe('MCP Tranche 4: mcpCall on-demand tool execution', () => {
     }
   });
 
-  it('returns error for remote server without spawn', async () => {
+  it('returns clear 401 for remote server without auth (no crash)', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lia-mcp-call-remote-'));
     const registryPath = path.join(tmpDir, 'mcp_servers.json');
     try {
@@ -1401,11 +1460,71 @@ describe('MCP Tranche 4: mcpCall on-demand tool execution', () => {
         const result = await mcpCall('remote-one', 'echo_test', {});
         assert.strictEqual(result.server, 'remote-one');
         assert.strictEqual(result.tool, 'echo_test');
-        assert.strictEqual(result.error, 'remote non supportato in questa slice');
+        assert.ok(result.error);
+        assert.ok(result.error.includes('401'), 'expected clear 401 error, got: ' + result.error);
+        assert.ok(result.error.includes('non configurata'), 'expected auth-missing message, got: ' + result.error);
+        assert.strictEqual(result.statusCode, 401);
         assert.deepStrictEqual(result.content, []);
       } finally {
         if (originalEnv === undefined) delete process.env.LIA_MCP_REGISTRY;
         else process.env.LIA_MCP_REGISTRY = originalEnv;
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('invokes tools/call on mock remote server via Streamable HTTP and returns content', async () => {
+    const http = await import('node:http');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lia-mcp-call-remote-http-'));
+    let sessionId = null;
+    const server = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => { body += c; });
+      req.on('end', () => {
+        res.setHeader('content-type', 'text/event-stream');
+        if (!sessionId && req.headers['mcp-session-id']) sessionId = req.headers['mcp-session-id'];
+        if (!sessionId) sessionId = 'sess-' + Date.now();
+        res.setHeader('Mcp-Session-Id', sessionId);
+        const method = JSON.parse(body || '{}').method;
+        if (method === 'initialize') {
+          res.end('event: init\ndata: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock","version":"1.0.0"}}}\n\n');
+        } else if (method === 'notifications/initialized') {
+          res.end('ok\n');
+        } else if (method === 'tools/call') {
+          const toolName = JSON.parse(body || '{}').params?.name;
+          const text = 'chiamata ok: ' + toolName;
+          res.end('event: call\ndata: {"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"' + text + '"}]}}\n\n');
+        } else {
+          res.statusCode = 400;
+          res.end('{"jsonrpc":"2.0","error":{"code":-32601,"message":"method not found"}}');
+        }
+      });
+    });
+    try {
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = server.address().port;
+      const registryPath = path.join(tmpDir, 'mcp_servers.json');
+      const registry = {
+        mcpServers: {
+          'remote-mock': { type: 'remote', url: 'http://127.0.0.1:' + port + '/mcp', enabled: true, headers: { 'x-api-key': 'TEST_KEY' } }
+        }
+      };
+      fs.writeFileSync(registryPath, JSON.stringify(registry), 'utf8');
+      const originalEnv = process.env.LIA_MCP_REGISTRY;
+      process.env.LIA_MCP_REGISTRY = registryPath;
+      try {
+        const result = await mcpCall('remote-mock', 'echo_test', { msg: 'ciao' }, 10000);
+        assert.strictEqual(result.server, 'remote-mock');
+        assert.strictEqual(result.tool, 'echo_test');
+        assert.ok(Array.isArray(result.content));
+        assert.strictEqual(result.content.length, 1);
+        assert.strictEqual(result.content[0].text, 'chiamata ok: echo_test');
+        assert.ok(!result.error, 'unexpected error: ' + result.error);
+      } finally {
+        if (originalEnv === undefined) delete process.env.LIA_MCP_REGISTRY;
+        else process.env.LIA_MCP_REGISTRY = originalEnv;
+        server.close();
       }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -2,63 +2,97 @@
   "harnesses": {
     "opencode": {
       "cmd": "opencode",
-      "args": ["run", "{prompt}", "--format", "json", "--auto"],
+      "args": [
+        "run",
+        "{prompt}",
+        "--format",
+        "json",
+        "--auto"
+      ],
       "timeout_ms": 300000,
       "name": "OpenCode",
       "description": "Agente reale con tool (file, shell, grep)"
     },
     "aider": {
       "cmd": "aider",
-      "args": ["--message", "{prompt}", "--yes-always", "--no-auto-commits", "--no-show-model-warnings", "--no-check-model-accepts-settings"],
+      "args": [
+        "--message",
+        "{prompt}",
+        "--yes-always",
+        "--no-auto-commits",
+        "--no-show-model-warnings",
+        "--no-check-model-accepts-settings"
+      ],
       "timeout_ms": 300000,
       "name": "Aider",
       "description": "Pair programming reale su git"
     },
     "hermes": {
       "cmd": "opencode",
-      "args": ["run", "{prompt}", "--format", "json", "--auto", "--model", "opencode/hy4-flash-free"],
+      "args": [
+        "run",
+        "{prompt}",
+        "--format",
+        "json",
+        "--auto",
+        "--model",
+        "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+      ],
       "timeout_ms": 300000,
       "name": "Hermes Agent",
       "description": "Agente Hermes via NVIDIA"
     },
     "deepseek": {
       "cmd": "opencode",
-      "args": ["run", "{prompt}", "--format", "json", "--auto", "--model", "opencode/deepseek-v4.1-flash-free"],
+      "args": [
+        "run",
+        "{prompt}",
+        "--format",
+        "json",
+        "--auto",
+        "--model",
+        "nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b"
+      ],
       "timeout_ms": 300000,
       "name": "DeepSeek Harness",
       "description": "DeepSeek Harness (dsh) con tool file/shell, profilo headless"
     },
     "vscode": {
       "cmd": "code",
-      "args": ["--goto", "{prompt}"],
+      "args": [
+        "--goto",
+        "{prompt}"
+      ],
       "timeout_ms": 120000,
       "name": "VS Code",
       "description": "Agente Continue (cn) con workspace in VS Code, per task precise"
     },
-    "antigravity": {
-      "cmd": "antigravity",
-      "args": ["{prompt}"],
-      "timeout_ms": 120000,
-      "name": "Antigravity",
-      "description": "Agente Continue (cn) con workspace in Antigravity IDE, per task precise"
-    },
     "claude": {
       "cmd": "claude",
-      "args": ["-p", "{prompt}"],
+      "args": [
+        "-p",
+        "{prompt}"
+      ],
       "timeout_ms": 300000,
       "name": "Claude Code",
       "description": "Claude Code CLI (claude -p) con tool file/shell"
     },
     "codex": {
       "cmd": "codex",
-      "args": ["{prompt}"],
+      "args": [
+        "{prompt}"
+      ],
       "timeout_ms": 300000,
       "name": "Codex",
       "description": "Codex CLI (codex exec), richiede login Codex"
     },
     "copilot": {
       "cmd": "gh",
-      "args": ["copilot", "suggest", "{prompt}"],
+      "args": [
+        "copilot",
+        "suggest",
+        "{prompt}"
+      ],
       "timeout_ms": 120000,
       "name": "Copilot",
       "description": "GitHub Copilot CLI (copilot -p), richiede login GitHub"
@@ -66,9 +100,9 @@
   },
   "skills": [
     {
-      "name": "cora",
+      "name": "lia",
       "harness": "opencode",
-      "template": "~/Documents/AI-Agent-Memory/skills/cora"
+      "template": "~/Documents/AI-Agent-Memory/skills/lia"
     },
     {
       "name": "graphify",

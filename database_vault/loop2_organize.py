@@ -13,7 +13,6 @@ os.makedirs(DEST, exist_ok=True)
 TOPICS = {
  "Orchestrazione_Agenti": ["orchestrat", "subagent", "multi-agent", "harness", "opencode", "aider", "handoff", "loop", "agent"],
  "Memoria_Vault": ["chroma", "vault", "memoria", "embedding", "lessico", "grafo", "graphify", "obsidian"],
- "CORA": ["cora"],
  "LIA": [" lia ", "lia-", "lia_"],
  "Frontend_Design": ["frontend", "css", "design", "ui", "ux", "animaz", "brand"],
  "Ricerca_Web_GitHub": ["github", "ricerca", "search", "repo", "web"],

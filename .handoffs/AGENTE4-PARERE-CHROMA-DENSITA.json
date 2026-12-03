@@ -1,0 +1,17 @@
+{
+  "agente": "agente-revisore-sicurezza",
+  "agente_id": 4,
+  "modello": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "skill": "revisore-sicurezza-checklist-rischi",
+  "personalita": "revisore sicurezza",
+  "angolazione": "sicurezza, vulnerabilita, protezione dati, compliance",
+  "piano": "1) Leggere lo stato attuale di Chroma in sola lettura (report CHROMA-DENSITA-report.md già generato: 50.449 doc, 18 collezioni, ~45-48% rumore strutturale). 2) Proporre tabelle sidecar SQLite separate da chroma.sqlite3 per document_votes, search_exploration e document_experience (stelle di utilità, esplorazione posizioni 2-10, etichetta fallimenti). 3) Espansione esterna solo su collezioni test separate, niente vettori misti, rispetto licenze. 4) Fallimenti DB: etichetta e non rimozione. 5) Nessuna cancellazione, nessun riavvio server, sola lettura su Chroma.",
+  "dipendenze": ["chromadb", "sqlite3", "python3"],
+  "verifica": "Report esistente leggibile e coerente con il DB reale (numeri corrispondenti); nessun segreto/PII nei log; tabelle sidecar reversibili (DROP TABLE) e non modificano chroma.sqlite3; nessun riavvio del server LIA; nessuna nuova libreria introdutta.",
+  "opinione": "Il task è sicuro e rispettoso dei vincoli: analisi in sola lettura su Chroma, nessun dato distrutto, cambiamento minimo limitato a tabelle sidecar esterne al vault. I rischi residui (PII in voter_id, segreti nelle query loggate, path sidecar non definito) sono mitigabili con raccomandazioni operative.",
+  "raccomandazione": "APPROVATO con mitigazioni: usare identificativo opaco per voter_id, sanificare le query nei log, definire il path delle tabelle sidecar (es. database_vault/ al fianco di chroma.sqlite3), e documentare il rollback (DROP TABLE) prima di implementare.",
+  "mcp_dichiarati": [],
+  "github_usato": false,
+  "github_motivo_non_uso": "Non necessario: l'analisi si e' basata esclusivamente su file locali del repository (report esistente, chroma_lock.py, nightly_regression.js, archive.py, package.json) senza consultare repository esterni.",
+  "code_mode": false
+}

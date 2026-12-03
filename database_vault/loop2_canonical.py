@@ -44,7 +44,6 @@ QLOG_MD = os.path.join(QUAR, "QUARANTINE_LOG.md")
 TOPICS = {
     "Orchestrazione_Agenti": ["orchestrat", "subagent", "multi-agent", "harness", "opencode", "aider", "handoff", "loop", "agent"],
     "Memoria_Vault": ["chroma", "vault", "memoria", "embedding", "lessico", "grafo", "graphify", "obsidian"],
-    "CORA": ["cora"],
     "LIA": [" lia ", "lia-", "lia_"],
     "Frontend_Design": ["frontend", "css", "design", "ui", "ux", "animaz", "brand"],
     "Ricerca_Web_GitHub": ["github", "ricerca", "search", "repo", "web", "research", "explore"],
@@ -410,13 +409,6 @@ def sqlite_inventory():
               for n in os.listdir(os.path.expanduser("~/.lia_state"))
               if n.lower().endswith((".db", ".sqlite", ".sqlite3"))]:
         add(p, "stato_lia")
-    for root, dirs, names in os.walk(os.path.expanduser("~/Desktop/CORA-Electron")):
-        if "node_modules" in root or ".git" in root:
-            dirs[:] = []
-            continue
-        for n in names:
-            if n.lower().endswith((".db", ".sqlite", ".sqlite3")):
-                add(os.path.join(root, n), "cora")
 
     aider_caches = []
     for root, _, names in os.walk(os.path.expanduser("~/.lia")):

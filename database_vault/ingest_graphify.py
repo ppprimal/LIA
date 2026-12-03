@@ -22,6 +22,12 @@ os.environ.setdefault("CHROMA_TELEMETRY_ENABLED", "False")
 
 import chromadb
 
+sys_path_hack = "/Users/apple/Desktop/LIA/database_vault"
+import sys as _sys
+if sys_path_hack not in _sys.path:
+    _sys.path.insert(0, sys_path_hack)
+from chroma_lock import chroma_lock
+
 ROOT = Path("/Users/apple/Desktop/LIA")
 GRAPH = ROOT / "graphify-out" / "graph.json"
 REPORT_MD = ROOT / "graphify-out" / "GRAPH_REPORT.md"
@@ -51,6 +57,13 @@ def embed_batch(texts):
 
 
 def main():
+    # Scrittore esclusivo: nessun lettore Chroma deve aprire il vault
+    # mentre questo ingest scrive (SIGSEGV multi-processo nei binding Rust).
+    with chroma_lock():
+        return _main_locked()
+
+
+def _main_locked():
     if not GRAPH.exists():
         raise SystemExit(f"graph.json mancante: {GRAPH}")
     g = json.loads(GRAPH.read_text(encoding="utf-8"))

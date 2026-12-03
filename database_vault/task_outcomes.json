@@ -1,0 +1,323 @@
+[
+  {
+    "taskId": "task_impl-persistenza-esiti",
+    "sessionId": "implementazione",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:42:30.177Z",
+    "harness": "opencode",
+    "modello": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "durata": 0
+  },
+  {
+    "taskId": "task_1796251374650_i7yqnz",
+    "sessionId": "stage0-integration-1796251374402",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:44:02.431Z",
+    "harness": "opencode",
+    "durata": 52769
+  },
+  {
+    "taskId": "task_1796251389775_co7ms9",
+    "sessionId": "stage0-integration-1796251389691",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:44:18.649Z",
+    "harness": "opencode",
+    "durata": 53871
+  },
+  {
+    "taskId": "task_1796251404869_shyq3f",
+    "sessionId": "stage0-integration-1796251404791",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:44:34.502Z",
+    "harness": "opencode",
+    "durata": 54630
+  },
+  {
+    "taskId": "task_1796251419954_yf82vy",
+    "sessionId": "stage0-integration-1796251419881",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:44:55.319Z",
+    "harness": "opencode",
+    "durata": 60363
+  },
+  {
+    "taskId": "task_1796251435040_7sj0nv",
+    "sessionId": "stage0-integration-1796251434964",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:45:02.165Z",
+    "harness": "opencode",
+    "durata": 52123
+  },
+  {
+    "taskId": "task_1796251480432_9wksjx",
+    "sessionId": "stage0-integration-1796251480356",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:45:51.546Z",
+    "harness": "opencode",
+    "durata": 56112
+  },
+  {
+    "taskId": "task_1796251665115_dnr1j2",
+    "sessionId": "stage0-integration-1796251664666",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:48:56.008Z",
+    "harness": "opencode",
+    "durata": 55883
+  },
+  {
+    "taskId": "task_1796251450124_1s2hev",
+    "sessionId": "stage0-integration-1796251450048",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:48:57.214Z",
+    "harness": "opencode",
+    "durata": 272088
+  },
+  {
+    "taskId": "task_1796251680312_lbr9jv",
+    "sessionId": "stage0-integration-1796251680150",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:49:14.460Z",
+    "harness": "opencode",
+    "durata": 59072
+  },
+  {
+    "taskId": "task_1796251695757_mwccfj",
+    "sessionId": "stage0-integration-1796251695400",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:49:22.953Z",
+    "harness": "opencode",
+    "durata": 52079
+  },
+  {
+    "taskId": "task_1796251711111_2fzefp",
+    "sessionId": "stage0-integration-1796251710880",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:49:39.586Z",
+    "harness": "opencode",
+    "durata": 53466
+  },
+  {
+    "taskId": "task_1796251726229_knxiun",
+    "sessionId": "stage0-integration-1796251726129",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:49:56.704Z",
+    "harness": "opencode",
+    "durata": 55463
+  },
+  {
+    "taskId": "task_1796251756487_rs6i47",
+    "sessionId": "stage0-integration-1796251756352",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:50:25.334Z",
+    "harness": "opencode",
+    "durata": 53835
+  },
+  {
+    "taskId": "task_1796251771621_so4a17",
+    "sessionId": "stage0-integration-1796251771513",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:50:42.514Z",
+    "harness": "opencode",
+    "durata": 55870
+  },
+  {
+    "taskId": "task_1796251741335_sc4bzv",
+    "sessionId": "stage0-integration-1796251741245",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:51:11.509Z",
+    "harness": "opencode",
+    "durata": 115163
+  },
+  {
+    "taskId": "task_1796251465340_vs41cn",
+    "sessionId": "stage0-integration-1796251465141",
+    "stato": "completed",
+    "timestamp": "2026-12-02T22:57:31.696Z",
+    "harness": "aider",
+    "durata": 771355
+  },
+  {
+    "taskId": "task_1796252751665_yr0wv0",
+    "sessionId": "stage0-integration-1796252751471",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:07:03.848Z",
+    "harness": "opencode",
+    "durata": 57171
+  },
+  {
+    "taskId": "task_1796252766790_xy736v",
+    "sessionId": "stage0-integration-1796252766695",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:07:17.832Z",
+    "harness": "opencode",
+    "durata": 56039
+  },
+  {
+    "taskId": "task_1796252781879_vhn2g0",
+    "sessionId": "stage0-integration-1796252781805",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:07:35.466Z",
+    "harness": "opencode",
+    "durata": 58585
+  },
+  {
+    "taskId": "task_1796252796963_n7g0i3",
+    "sessionId": "stage0-integration-1796252796886",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:07:47.518Z",
+    "harness": "opencode",
+    "durata": 55535
+  },
+  {
+    "taskId": "task_1796252812213_8p9dr9",
+    "sessionId": "stage0-integration-1796252811992",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:08:05.907Z",
+    "harness": "opencode",
+    "durata": 58682
+  },
+  {
+    "taskId": "task_1796252842460_od00a1",
+    "sessionId": "stage0-integration-1796252842354",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:08:34.321Z",
+    "harness": "opencode",
+    "durata": 56852
+  },
+  {
+    "taskId": "task_1796252857823_611y76",
+    "sessionId": "stage0-integration-1796252857478",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:08:45.097Z",
+    "harness": "opencode",
+    "durata": 52266
+  },
+  {
+    "taskId": "task_1796252827336_5li4oy",
+    "sessionId": "stage0-integration-1796252827232",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:10:39.021Z",
+    "harness": "opencode",
+    "durata": 196675
+  },
+  {
+    "taskId": "task_1796252918385_c4saff",
+    "sessionId": "chroma-densita1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:12:59.821Z",
+    "harness": "opencode",
+    "durata": 146808
+  },
+  {
+    "taskId": "task_1796252913245_rqif50",
+    "sessionId": "ricerca-massiva1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:13:32.101Z",
+    "harness": "opencode",
+    "durata": 182059
+  },
+  {
+    "taskId": "task_1796252919188_0iz5g9",
+    "sessionId": "council-audit1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:17:20.368Z",
+    "harness": "opencode",
+    "durata": 146929
+  },
+  {
+    "taskId": "task_1796253493125_4odclq",
+    "sessionId": "impl-stelle1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:25:45.339Z",
+    "harness": "opencode",
+    "durata": 334089
+  },
+  {
+    "taskId": "task_1796253732838_1r1hzi",
+    "sessionId": "frontend-redo1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:28:50.547Z",
+    "harness": "opencode",
+    "durata": 259202
+  },
+  {
+    "taskId": "task_1796254454790_60zb55",
+    "sessionId": "stage0-integration-1796254454605",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:35:26.309Z",
+    "harness": "opencode",
+    "durata": 56470
+  },
+  {
+    "taskId": "task_1796254469971_9m5hg5",
+    "sessionId": "stage0-integration-1796254469848",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:35:35.427Z",
+    "harness": "opencode",
+    "durata": 50443
+  },
+  {
+    "taskId": "task_1796254485094_55wsep",
+    "sessionId": "stage0-integration-1796254484991",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:35:55.617Z",
+    "harness": "opencode",
+    "durata": 55507
+  },
+  {
+    "taskId": "task_1796254500289_d9m3zo",
+    "sessionId": "stage0-integration-1796254500117",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:36:08.977Z",
+    "harness": "opencode",
+    "durata": 53680
+  },
+  {
+    "taskId": "task_1796253734209_9pw5rp",
+    "sessionId": "intent-chroma1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:36:46.405Z",
+    "harness": "opencode",
+    "durata": 360859
+  },
+  {
+    "taskId": "task_1796253734108_tq0j2i",
+    "sessionId": "live-mode1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:43:13.260Z",
+    "harness": "aider",
+    "durata": 931484
+  },
+  {
+    "taskId": "task_1796254818084_ovvxt8",
+    "sessionId": "prova-contesto1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:46:06.419Z",
+    "harness": "opencode",
+    "durata": 59215
+  },
+  {
+    "taskId": "task_1796253734298_rhfo5h",
+    "sessionId": "sanifica-chroma1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:51:17.469Z",
+    "harness": "opencode",
+    "durata": 199259
+  },
+  {
+    "taskId": "task_1796255180309_vtd42s",
+    "sessionId": "prova-contesto1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:54:15.564Z",
+    "harness": "opencode",
+    "durata": 62838
+  },
+  {
+    "taskId": "task_1796254261634_0w8o21",
+    "sessionId": "verifica-contesto1",
+    "stato": "completed",
+    "timestamp": "2026-12-02T23:56:06.591Z",
+    "harness": "opencode",
+    "durata": 1042412
+  }
+]
